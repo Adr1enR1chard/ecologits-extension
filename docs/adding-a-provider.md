@@ -33,25 +33,30 @@ The `id` is stored with every result and adapter status: never rename it. The or
 
 ## Finding the endpoint and the DOM anchors
 
-`pnpm provider:record <id|url>` (`scripts/recorder/`) records how a web app streams its replies
-and renders them, for a new provider or one whose site changed:
+The recorder (`scripts/recorder/`) records how a web app streams its replies and renders them,
+for a new provider or one whose site changed, the same way for every provider: a Chrome
+extension runs canary scenarios in your own browser, where you are signed in, and
+`pnpm provider:record` analyses what it downloaded.
 
 ```sh
-pnpm provider:record claude              # or gemini, chatgpt, or the URL of a new provider
+pnpm provider:record:extension   # builds .recorder-extension/ (git-ignored)
 ```
 
-It opens Chromium with a persistent profile in `.recorder-profile/<id>/` (git-ignored). Sign in
-by hand in that window the first time (the script never handles credentials), dismiss any
-dialog, then press Enter in the terminal; `--yes` skips that wait once the profile is signed
-in. Some sites refuse a browser driven by a script, and the recorder does not try to hide that it
-is one: Google sign-in says the browser may not be secure (sign in by email where the site
-allows it), and claude.ai's bot check loops on "verifying you are human", with Chromium as with
-`--channel chrome` (the Chrome installed on the machine). For such a site, capture the stream in
-your own browser instead (`test/fixtures/README.md`). It then records every request of the page over the DevTools protocol
-(fetch, XHR and EventSource bodies as they stream, WebSocket frames; not those of workers) and
-sends prompts asking the model to write a canary, `ECOLOGITS-<random>`, which the prompt never
-holds whole: a normal reply, a second turn in the same conversation, and a reply stopped midway
-(`--scenarios` picks some).
+Load `.recorder-extension/` once in `chrome://extensions` (Developer mode, "Load unpacked"; after
+a rebuild, its reload button). Open the provider in a tab, signed in, click the extension's
+toolbar button, then "Record" in the window it opens. Chrome asks for access to that site
+only. While the recording runs, the extension wraps the page's `fetch`, `XMLHttpRequest`,
+`WebSocket` and `EventSource` from the page's first script (requests of workers are not seen,
+and of an `EventSource` only its `message` events), reloads the tab on the provider's start
+page, and sends prompts asking the model to write a canary, `ECOLOGITS-<random>`, which the
+prompt never holds whole: a normal reply, a second turn in the same conversation, and a reply
+stopped midway. It types and clicks with ordinary DOM events: keep the tab visible and leave it
+alone meanwhile. It then removes its scripts from the site and downloads
+`ecologits-recording-<id>-<time>.json`. Then:
+
+```sh
+pnpm provider:record             # the newest ecologits-recording-*.json in ~/Downloads, or a path
+```
 
 The endpoint locator decodes each response as Connect envelopes, a WebChannel back channel,
 SSE, JSON, NDJSON (`batchexecute` chunks included), protobuf, base64 or raw text, with JSON and
@@ -63,15 +68,17 @@ with an attribute the stream also holds (the message id, and the stream field ho
 action bar that appears once the reply is complete, and the attributes that change then.
 
 Everything goes to `recordings/<id>/<timestamp>/` (git-ignored: it holds conversations): raw
-streams, a DOM snapshot and screenshot per scenario, and `report.md`, which compares what it
+streams, a DOM snapshot per scenario, and `report.md`, which compares what it
 found with `capture.ts` (does an endpoint match, and what its parser makes of the recorded
 stream) and with each markup of `page.ts` (does it find the reply, does its anchor match one
-element). Anonymise a stream with `pnpm fixtures:anonymise` before making it a fixture.
+element). Delete the downloaded file once analysed: it holds the conversations too. Anonymise a
+stream with `pnpm fixtures:anonymise` before making it a fixture.
 
 ## Supporting it
 
 1. Write `src/providers/<id>/meta.ts` with `status: "beta"` and add it to `PROVIDERS`.
-2. Run `pnpm provider:record <url>` to find the reply endpoint and the DOM anchors. Declare the
+2. Record the site with the recorder extension and `pnpm provider:record` to find the reply
+   endpoint and the DOM anchors. Declare the
    reply endpoint in `capture.ts` (copy `claude/`): endpoints only declare a method
    (`POST` by default) and a path, hosts are checked by the interceptor; an endpoint on an API
    host that is not among the provider's hosts declares it in `host` (see `gemini/`). The development build
