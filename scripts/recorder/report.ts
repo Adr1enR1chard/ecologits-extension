@@ -1,4 +1,4 @@
-import type { CaptureCheck, Carrier, MarkupCheck } from "./analyse";
+import type { CaptureCheck, Carrier, MarkupCheck } from "./checks";
 import type { DomLocation, MessageElement } from "./dom";
 import { formatSteps } from "./locate";
 import type { Exchange } from "./network";
@@ -261,7 +261,7 @@ export function renderReport(recording: Recording): string {
     const lines = [
         `# ${recording.provider}: recording of ${recording.date.toISOString()}`,
         "",
-        `Recorded by the recorder extension on ${recording.url}, analysed by \`pnpm provider:record\`. Each scenario asks for a canary.`,
+        `Recorded by the recorder extension on ${recording.url}, analysed by \`pnpm provider:analyse\`. Each scenario asks for a canary.`,
         "",
         "| Scenario | Canary | Rendered | Complete | Notes |",
         "| --- | --- | --- | --- | --- |",

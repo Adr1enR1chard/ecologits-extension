@@ -2,7 +2,7 @@ import type { PageLocation } from "../dom";
 
 /**
  * What the recorder extension's parts say to each other, and the file it downloads, which
- * `pnpm provider:record` reads. The hook (main world) reports the network to the agent (content
+ * `pnpm provider:analyse` reads. The hook (main world) reports the network to the agent (content
  * script) by DOM events; the agent relays it to the control window over a port and runs the
  * control window's commands in the page.
  */

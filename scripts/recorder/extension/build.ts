@@ -1,5 +1,5 @@
 /**
- * `pnpm provider:record:extension`: builds the recorder extension into `.recorder-extension/`
+ * `pnpm provider:recorder:build`: builds the recorder extension into `.recorder-extension/`
  * (git-ignored), to load unpacked in Chrome. See `docs/adding-a-provider.md`.
  */
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";

@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "name": "EcoLogits recorder",
     "version": "0.1.0",
-    "description": "Development tool of the EcoLogits extension: records how a chat web app streams its replies, for pnpm provider:record.",
+    "description": "Development tool of the EcoLogits extension: records how a chat web app streams its replies, for pnpm provider:analyse.",
     "minimum_chrome_version": "111",
     "permissions": ["activeTab", "scripting"],
     "optional_host_permissions": ["<all_urls>"],

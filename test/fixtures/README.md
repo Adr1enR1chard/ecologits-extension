@@ -24,7 +24,7 @@ test when the code no longer handles it. Each parser's rules are tested on synth
 
 To find which request streams the replies, or why a provider stopped capturing them, run
 the recorder first (see `docs/adding-a-provider.md`): its extension sends canary prompts in your
-own Chrome, where you are signed in, and `pnpm provider:record` finds the response and the
+own Chrome, where you are signed in, and `pnpm provider:analyse` finds the response and the
 field carrying the canary and the DOM elements rendering it, and writes the raw streams and DOM
 snapshots to
 `recordings/<provider>/<timestamp>/` (git-ignored), with a `report.md` comparing them with

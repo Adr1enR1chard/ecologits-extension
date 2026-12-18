@@ -223,7 +223,7 @@ function download(file: RecordingFile): void {
     const stamp = new Date(file.startedAt).toISOString().replace(/[:.]/g, "-");
     link.download = `ecologits-recording-${file.provider ?? target.hostname}-${stamp}.json`;
     link.click();
-    log(`Downloaded ${link.download}. Analyse it with: pnpm provider:record`);
+    log(`Downloaded ${link.download}. Analyse it with: pnpm provider:analyse`);
 }
 
 async function disarm(): Promise<void> {

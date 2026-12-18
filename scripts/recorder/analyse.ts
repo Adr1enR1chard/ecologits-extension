@@ -1,184 +1,217 @@
-import type { ProviderCapture, StreamEnd } from "../../src/capture/types";
-import type { ReplyMarkup } from "../../src/providers/types";
-import type { ElementInfo, MessageElement } from "./dom";
-import { locateCanary, type Location } from "./locate";
-import { bodiesOf, type End, type Exchange } from "./network";
+/**
+ * `pnpm provider:analyse [file]`: finds where a provider streams its replies and how its page
+ * renders them, from a recording made in the user's own Chrome by the recorder extension
+ * (`pnpm provider:recorder:build`). It locates each scenario's canary in the recorded
+ * responses and in the page, compares them with the provider's `capture.ts` and `page.ts`, and
+ * writes the streams, snapshots and `report.md` to `recordings/<provider>/<timestamp>/`,
+ * git-ignored. See `docs/adding-a-provider.md`.
+ */
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { Window } from "happy-dom";
+import type { ProviderCapture } from "../../src/capture/types";
+import { PROVIDERS, providerForHost } from "../../src/providers/registry";
+import type { ProviderPage } from "../../src/providers/types";
+import { checkCapture, checkMarkup, findCarriers, matchMessages, type MarkupCheck } from "./checks";
+import { FILE_FORMAT, type RecordingFile } from "./extension/protocol";
+import { idCandidates } from "./locate";
+import { bodiesOf, decodeExchange, type Exchange } from "./network";
+import { renderReport, type ScenarioResult } from "./report";
 
-/** A response that carries a scenario's canary. */
-export interface Carrier {
-    exchange: Exchange;
-    location: Location;
-    /** When the chunk completing the canary arrived. */
-    canaryAt: number;
-    /** How it had ended when the scenario ended, shortly after the reply was complete. */
-    endAtReply: End;
+const ROOT = new URL("../../", import.meta.url);
+const DOWNLOADS = join(homedir(), "Downloads");
+
+const USAGE = `Usage: pnpm provider:analyse [file]
+
+Analyses a recording the recorder extension downloaded: by default the newest
+${DOWNLOADS}/ecologits-recording-*.json.
+Build the extension with pnpm provider:recorder:build (see docs/adding-a-provider.md).`;
+
+const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { help: { type: "boolean", default: false } },
+});
+if (values.help) {
+    console.log(USAGE);
+    process.exit(0);
 }
 
-/** The responses carrying the canary, the one that carried it first first. */
-export function findCarriers(
-    exchanges: Iterable<Exchange>,
-    canary: string,
-    /** When the scenario ended. */
-    settledAt: number,
-): Carrier[] {
-    const carriers: Carrier[] = [];
-    for (const exchange of exchanges) {
-        if (exchange.chunks.length === 0) continue;
-        const location = locateCanary(bodiesOf(exchange), canary);
-        if (location === null) continue;
-        // The fewest chunks that carry it: a binary search, the locator being monotonic enough.
-        let low = 1;
-        let high = exchange.chunks.length;
-        while (low < high) {
-            const mid = Math.floor((low + high) / 2);
-            if (locateCanary(bodiesOf(exchange, mid), canary) === null) low = mid + 1;
-            else high = mid;
+function newestDownload(): string | null {
+    if (!existsSync(DOWNLOADS)) return null;
+    const files = readdirSync(DOWNLOADS)
+        .filter((name) => /^ecologits-recording-.*\.json$/.test(name))
+        .map((name) => join(DOWNLOADS, name));
+    return files.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
+}
+
+const input = positionals[0] ?? newestDownload();
+if (input === null) {
+    console.error(`No recording found.\n\n${USAGE}`);
+    process.exit(1);
+}
+const file = JSON.parse(readFileSync(input, "utf8")) as RecordingFile;
+if (file.format !== FILE_FORMAT || file.version !== 1) {
+    console.error(`${input} is not a recording of the recorder extension.\n\n${USAGE}`);
+    process.exit(1);
+}
+console.log(`Analysing ${input}`);
+
+const hostname = new URL(file.url).hostname;
+const provider =
+    file.provider ??
+    providerForHost(hostname) ??
+    hostname.replace(/^www\./, "").replace(/\./g, "-");
+const providerDir = new URL(`src/providers/${provider}/`, ROOT);
+
+async function load<T>(name: string): Promise<T | null> {
+    const module = new URL(name, providerDir);
+    return existsSync(module) ? ((await import(module.href)) as { default: T }).default : null;
+}
+const capture = await load<ProviderCapture>("capture.ts");
+const page = await load<ProviderPage>("page.ts");
+const hosts = PROVIDERS.find((p) => p.id === provider)?.hosts ?? [hostname];
+
+const date = new Date(file.startedAt);
+const out = new URL(`recordings/${provider}/${date.toISOString().replace(/[:.]/g, "-")}/`, ROOT);
+for (const dir of ["streams", "snapshots"]) mkdirSync(new URL(dir, out), { recursive: true });
+
+const exchanges = file.exchanges.map(decodeExchange);
+const window = new Window({ url: file.url });
+
+const results = file.scenarios.map((recorded): ScenarioResult => {
+    const { name, canary } = recorded;
+    const carriers = findCarriers(exchanges, canary, recorded.settledAt);
+    const primary = carriers[0];
+    console.log(
+        primary
+            ? `[${name}] canary in ${primary.exchange.method} ${primary.exchange.url.host}${primary.exchange.url.pathname} (${primary.location.format})`
+            : `[${name}] no response carried the canary${recorded.error ? ` (${recorded.error})` : ""}`,
+    );
+    const ids = primary
+        ? idCandidates(bodiesOf(primary.exchange), primary.location.format)
+        : new Map<string, string>();
+    let snapshot: string | null = null;
+    const markups: MarkupCheck[] = [];
+    if (recorded.html !== null) {
+        snapshot = `snapshots/${name}.html`;
+        writeFileSync(new URL(snapshot, out), recorded.html);
+        const document = new window.DOMParser().parseFromString(recorded.html, "text/html");
+        for (const [index, markup] of (page?.markups ?? []).entries()) {
+            markups.push(checkMarkup(markup, index, document as unknown as ParentNode));
         }
-        carriers.push({
-            exchange,
-            location,
-            canaryAt: exchange.chunks[low - 1]!.at,
-            endAtReply:
-                exchange.endedAt !== null && exchange.endedAt <= settledAt ? exchange.end : "open",
+    }
+    const png = recorded.screenshot?.match(/^data:image\/png;base64,(.*)$/)?.[1];
+    if (png) writeFileSync(new URL(`snapshots/${name}.png`, out), Buffer.from(png, "base64"));
+    return {
+        name,
+        prompt: recorded.prompt,
+        canary,
+        sentAt: recorded.sentAt,
+        renderedAt: recorded.renderedAt,
+        completedAt: recorded.completedAt,
+        stop: recorded.stop,
+        error: recorded.error,
+        carriers,
+        capture: primary && capture ? checkCapture(capture, hosts, primary, canary) : null,
+        dom: recorded.dom && {
+            ...recorded.dom,
+            messages: matchMessages(recorded.dom.ancestors, ids),
+        },
+        markups,
+        snapshot,
+    };
+});
+await window.happyDOM.close();
+
+/** Writes every exchange's bodies and the index of them; returns each one's stream file. */
+function writeStreams(exchanges: Iterable<Exchange>, origin: number): Map<string, string> {
+    const files = new Map<string, string>();
+    const index = [];
+    let n = 0;
+    for (const exchange of exchanges) {
+        const name = `streams/${String(++n).padStart(4, "0")}-${exchange.method}-${exchange.url.host}${exchange.url.pathname
+            .replace(/[^\w.-]+/g, "_")
+            .slice(0, 80)}`;
+        let stream: string | null = null;
+        if (exchange.transport === "WebSocket") {
+            const frames = [
+                ...exchange.chunks.map((c) => ({ ...c, direction: "received" })),
+                ...exchange.sent.map((c) => ({ ...c, direction: "sent" })),
+            ].sort((a, b) => a.at - b.at);
+            if (frames.length > 0) {
+                stream = `${name}.frames.jsonl`;
+                writeFileSync(
+                    new URL(stream, out),
+                    frames
+                        .map((f) =>
+                            JSON.stringify({
+                                at: f.at - origin,
+                                direction: f.direction,
+                                base64: Buffer.from(f.data).toString("base64"),
+                            }),
+                        )
+                        .join("\n") + "\n",
+                );
+            }
+        } else if (exchange.chunks.length > 0) {
+            stream = `${name}.body`;
+            writeFileSync(new URL(stream, out), Buffer.concat(exchange.chunks.map((c) => c.data)));
+        }
+        if (exchange.requestBody !== null) {
+            writeFileSync(new URL(`${name}.request`, out), exchange.requestBody);
+        }
+        if (stream !== null) files.set(exchange.id, stream);
+        index.push({
+            method: exchange.method,
+            url: exchange.url.href,
+            transport: exchange.transport,
+            status: exchange.status,
+            mimeType: exchange.mimeType,
+            startedAt: exchange.startedAt - origin,
+            end: exchange.end,
+            endedAt: exchange.endedAt === null ? null : exchange.endedAt - origin,
+            chunks: exchange.chunks.length,
+            bytes: exchange.chunks.reduce((sum, c) => sum + c.data.length, 0),
+            file: stream,
+            request: exchange.requestBody === null ? null : `${name}.request`,
         });
     }
-    return carriers.sort((a, b) => a.canaryAt - b.canaryAt);
+    writeFileSync(new URL("network.json", out), JSON.stringify(index, null, 2) + "\n");
+    return files;
 }
 
-export interface CaptureCheck {
-    /** Index of the endpoint of `capture.ts` that matches the request, `null` when none. */
-    endpoint: number | null;
-    /** Why each endpoint does not match. */
-    problems: string[][];
-    /** What the matching endpoint's parser makes of the recorded stream. */
-    parser: string | null;
-}
-
-const PARSER_ENDS: Partial<Record<End, StreamEnd>> = {
-    load: "done",
-    abort: "aborted",
-};
-
-/** Whether a declared endpoint matches the request carrying the canary, and parses it. */
-export function checkCapture(
-    capture: ProviderCapture,
-    hosts: readonly string[],
-    carrier: Carrier,
-    canary: string,
-): CaptureCheck {
-    const { exchange } = carrier;
-    const problems = capture.endpoints.map((endpoint) => {
-        const found: string[] = [];
-        const method = endpoint.method ?? "POST";
-        if (method !== exchange.method) found.push(`method ${exchange.method}, not ${method}`);
-        const hostOk = endpoint.host
-            ? exchange.url.hostname === endpoint.host
-            : hosts.includes(exchange.url.hostname);
-        if (!hostOk) {
-            found.push(`host ${exchange.url.hostname}, not ${endpoint.host ?? hosts.join(" or ")}`);
-        }
-        if (!endpoint.path.test(exchange.url.pathname)) {
-            found.push(`path ${exchange.url.pathname} does not match ${endpoint.path}`);
-        }
-        if (exchange.transport !== "fetch" && exchange.transport !== "XHR") {
-            found.push(
-                `transport ${exchange.transport}: the interceptor patches fetch and XHR only`,
-            );
-        }
-        return found;
-    });
-    const index = problems.findIndex((p) => p.length === 0);
-    if (index === -1) return { endpoint: null, problems, parser: null };
-
-    const endpoint = capture.endpoints[index]!;
-    let parser: string;
-    try {
-        const body = exchange.requestBody && new TextDecoder().decode(exchange.requestBody);
-        const stream = endpoint.createParser({ url: exchange.url, method: exchange.method, body });
-        const decoder = new TextDecoder();
-        for (const chunk of exchange.chunks)
-            stream.push(decoder.decode(chunk.data, { stream: true }));
-        // A stream never closed is parsed as the interceptor would once the page drops it.
-        const outcome = stream.finish(PARSER_ENDS[exchange.end] ?? "aborted");
-        parser =
-            outcome.kind === "skip"
-                ? `skip: ${outcome.reason}`
-                : `reply${outcome.reply.partial ? " (partial)" : ""}, whose output ${
-                      outcome.reply.outputText.includes(canary) ? "holds" : "lacks"
-                  } the canary`;
-    } catch (error) {
-        parser = `throws: ${error instanceof Error ? error.message : String(error)}`;
-    }
-    return { endpoint: index, problems, parser };
-}
-
-/**
- * The ancestors of the canary's element with an attribute value the stream holds, as is or
- * within an id: the message element, nearest first.
- */
-export function matchMessages(
-    ancestors: readonly ElementInfo[],
-    /** Id-like values of the stream, with where each sits. */
-    ids: ReadonlyMap<string, string>,
-): MessageElement[] {
-    const matchId = (value: string): [string, string] | null => {
-        if (value.length < 6 || /\s/.test(value)) return null;
-        for (const [id, path] of ids) {
-            if (
-                id === value ||
-                id.replace(/^[a-z]{1,3}_/, "") === value ||
-                (value.length >= 8 && id.includes(value)) ||
-                (id.length >= 8 && value.includes(id))
-            ) {
-                return [id, path];
-            }
-        }
-        return null;
-    };
-    const messages: MessageElement[] = [];
-    for (const [depth, element] of ancestors.entries()) {
-        for (const [name, value] of Object.entries(element.attributes)) {
-            if (name === "class" || name === "style") continue;
-            const match = matchId(value);
-            if (match) {
-                messages.push({
-                    ...element,
-                    depth,
-                    attribute: name,
-                    value,
-                    streamValue: match[0],
-                    streamPath: match[1],
-                });
-                break;
-            }
-        }
-    }
-    return messages;
-}
-
-/** `CSS.escape`, for the ids `page.ts` anchors are built with. */
-export function cssEscape(value: string): string {
-    return value.replace(/[^\w-]/g, (c) => `\\${c}`).replace(/^\d/, (d) => `\\3${d} `);
-}
-
-export interface MarkupCheck {
-    index: number;
-    replies: number;
-    lastId: string | null;
-    anchor: string | null;
-    anchors: number | null;
-}
-
-/** How a `page.ts` markup reads the page as it was at the end of a scenario. */
-export function checkMarkup(markup: ReplyMarkup, index: number, page: ParentNode): MarkupCheck {
-    const replies = page.querySelectorAll(markup.reply);
-    const lastId = replies[replies.length - 1]?.getAttribute(markup.idAttribute) ?? null;
-    const anchor = lastId === null ? null : markup.anchor(cssEscape(lastId)).selector;
-    return {
-        index,
-        replies: replies.length,
-        lastId,
-        anchor,
-        anchors: anchor === null ? null : page.querySelectorAll(anchor).length,
-    };
-}
+const files = writeStreams(exchanges, file.startedAt);
+writeFileSync(
+    new URL("scenarios.json", out),
+    JSON.stringify(
+        results.map(({ carriers, ...rest }) => ({
+            ...rest,
+            carriers: carriers.map((c) => ({
+                request: `${c.exchange.method} ${c.exchange.url.href}`,
+                file: files.get(c.exchange.id) ?? null,
+                location: c.location,
+                canaryAt: c.canaryAt - rest.sentAt,
+                endAtReply: c.endAtReply,
+                end: c.exchange.end,
+            })),
+        })),
+        null,
+        2,
+    ) + "\n",
+);
+const relative = (url: URL) => url.pathname.slice(ROOT.pathname.length);
+writeFileSync(
+    new URL("report.md", out),
+    renderReport({
+        provider,
+        url: file.url,
+        date,
+        scenarios: results,
+        captureFile: capture ? relative(new URL("capture.ts", providerDir)) : null,
+        pageFile: page ? relative(new URL("page.ts", providerDir)) : null,
+        files,
+    }),
+);
+console.log(`\nReport: ${relative(new URL("report.md", out))}`);

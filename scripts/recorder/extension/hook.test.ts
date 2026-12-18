@@ -1,6 +1,6 @@
 import { Window as HappyWindow } from "happy-dom";
 import { afterEach, describe, expect, it } from "vitest";
-import { matchMessages, findCarriers } from "../analyse";
+import { matchMessages, findCarriers } from "../checks";
 import { decodeExchange } from "../network";
 import { installHook } from "./hook";
 import { NET_EVENT, READY_EVENT, type NetEvent, type RecordedExchange } from "./protocol";

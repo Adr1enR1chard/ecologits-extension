@@ -36,10 +36,10 @@ The `id` is stored with every result and adapter status: never rename it. The or
 The recorder (`scripts/recorder/`) records how a web app streams its replies and renders them,
 for a new provider or one whose site changed, the same way for every provider: a Chrome
 extension runs canary scenarios in your own browser, where you are signed in, and
-`pnpm provider:record` analyses what it downloaded.
+`pnpm provider:analyse` analyses what it downloaded.
 
 ```sh
-pnpm provider:record:extension   # builds .recorder-extension/ (git-ignored)
+pnpm provider:recorder:build    # builds .recorder-extension/ (git-ignored)
 ```
 
 Load `.recorder-extension/` once in `chrome://extensions` (Developer mode, "Load unpacked"; after
@@ -55,7 +55,7 @@ alone meanwhile. It then removes its scripts from the site and downloads
 `ecologits-recording-<id>-<time>.json`. Then:
 
 ```sh
-pnpm provider:record             # the newest ecologits-recording-*.json in ~/Downloads, or a path
+pnpm provider:analyse           # the newest ecologits-recording-*.json in ~/Downloads, or a path
 ```
 
 The endpoint locator decodes each response as Connect envelopes, a WebChannel back channel,
@@ -77,7 +77,7 @@ stream with `pnpm fixtures:anonymise` before making it a fixture.
 ## Supporting it
 
 1. Write `src/providers/<id>/meta.ts` with `status: "beta"` and add it to `PROVIDERS`.
-2. Record the site with the recorder extension and `pnpm provider:record` to find the reply
+2. Record the site with the recorder extension and `pnpm provider:analyse` to find the reply
    endpoint and the DOM anchors. Declare the
    reply endpoint in `capture.ts` (copy `claude/`): endpoints only declare a method
    (`POST` by default) and a path, hosts are checked by the interceptor; an endpoint on an API
