@@ -80,6 +80,21 @@ describe("the recorder's hook", () => {
         expect(events.at(-1)).toMatchObject({ kind: "end", end: "abort" });
     });
 
+    it("ends a stream the page cancelled with a reason of its own as abort", async () => {
+        const controller = new AbortController();
+        const reason = new Error("own");
+        const { window, events } = page(async () => {
+            controller.abort(reason);
+            return streamed(["partial"], reason);
+        });
+        const response = await window.fetch("https://chat.example/api/chat", {
+            signal: controller.signal,
+        });
+        await response.text().catch(() => undefined);
+        await settle();
+        expect(events.at(-1)).toMatchObject({ kind: "end", end: "abort" });
+    });
+
     it("buffers what happens before the agent is ready", async () => {
         const window = new HappyWindow({ url: "https://chat.example/" }) as unknown as HookWindow;
         windows.push(window as unknown as HappyWindow);

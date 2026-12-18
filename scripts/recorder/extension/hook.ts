@@ -107,8 +107,11 @@ export function installHook(window: Window & typeof globalThis): void {
         init?: RequestInit,
     ): Promise<Response> {
         let id: string | null = null;
+        // A page may cancel with a reason of its own, which is then the error: the signal tells.
+        let signal: AbortSignal | null = null;
         try {
             const request = input instanceof window.Request ? input : null;
+            signal = init?.signal ?? request?.signal ?? null;
             const method = init?.method ?? request?.method ?? "GET";
             const url = request ? request.url : String(input);
             const body =
@@ -145,11 +148,17 @@ export function installHook(window: Window & typeof globalThis): void {
                         return read();
                     });
                 read().catch((error: unknown) =>
-                    finish(recorded, isAbort(error) ? "abort" : `failed: ${errorText(error)}`),
+                    finish(
+                        recorded,
+                        isAbort(error) || signal?.aborted ? "abort" : `failed: ${errorText(error)}`,
+                    ),
                 );
             },
             (error: unknown) =>
-                finish(recorded, isAbort(error) ? "abort" : `failed: ${errorText(error)}`),
+                finish(
+                    recorded,
+                    isAbort(error) || signal?.aborted ? "abort" : `failed: ${errorText(error)}`,
+                ),
         );
         return response;
     };
