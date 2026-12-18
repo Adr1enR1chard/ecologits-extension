@@ -114,10 +114,22 @@ function canaryHolders(canary: string): Element[] {
 }
 
 /** Whether the canary is rendered, outside the prompt box and the navigation. */
+/**
+ * The reply's element holds the canary alone, as the prompt asks: a title the site makes of the
+ * conversation, in the sidebar or above the transcript, holds more ("ECOLOGITS-… lighthouse
+ * story"), and so does a screen-reader heading ("Claude replied: ECOLOGITS-…").
+ */
+function holdsOnly(element: Element, canary: string): boolean {
+    return element.textContent?.trim() === canary;
+}
+
+/** Whether the reply rendered the canary, alone in its element. */
 export function canaryRendered(canary: string): boolean {
     // `innerText` first: cheap, and only what is rendered.
     if (!(document.body?.innerText ?? "").includes(canary)) return false;
-    return canaryHolders(canary).some((element) => element.getClientRects().length > 0);
+    return canaryHolders(canary).some(
+        (element) => holdsOnly(element, canary) && element.getClientRects().length > 0,
+    );
 }
 
 export function locateDom({
@@ -150,8 +162,16 @@ export function locateDom({
     };
 
     // The innermost visible element holding the canary, outside editable areas.
+    // The canary alone first, then anywhere; visible first; the last one, the newest reply
+    // being below the rest.
     const holders = canaryHolders(canary);
-    const holder = holders.find(visible) ?? holders[0] ?? null;
+    const alone = holders.filter((element) => holdsOnly(element, canary));
+    const holder =
+        alone.findLast(visible) ??
+        holders.findLast(visible) ??
+        alone.at(-1) ??
+        holders.at(-1) ??
+        null;
     if (holder === null) return { canary: null, ancestors: [], actionBar: null, changes: [] };
 
     const chain: Element[] = [];
