@@ -1,10 +1,17 @@
 import { logger } from "@ecologits/ecologits.js";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeBrowser } from "wxt/testing/fake-browser";
-import { handleBackgroundMessage, processCapturedResponse, replyToMessage } from "./handler";
+import {
+    evaluateCapturedResponse,
+    handleBackgroundMessage,
+    processCapturedResponse,
+    replyToMessage,
+} from "./handler";
 import type * as compute from "./impacts/compute";
 import { computeImpact } from "./impacts/compute";
 import { isBackgroundMessage } from "./messaging";
+import chatgptModels from "./providers/chatgpt/models";
+import { MODEL_MAPPINGS } from "./providers/models";
 import { getAggregates } from "./storage/aggregates";
 import { MAX_EVENTS, getEvents } from "./storage/events";
 import { emptyStatus, getAdapterStatuses } from "./storage/health";
@@ -24,6 +31,53 @@ beforeAll(() => {
 beforeEach(() => {
     fakeBrowser.reset();
     vi.mocked(computeImpact).mockClear();
+});
+
+describe("evaluateCapturedResponse", () => {
+    const withChatgpt = (models: Partial<typeof chatgptModels>) => ({
+        ...MODEL_MAPPINGS,
+        chatgpt: { ...chatgptModels, ...models },
+    });
+
+    it("estimates a reply EcoLogits can compute", () => {
+        const evaluation = evaluateCapturedResponse(capturedResponse(), now);
+        expect(evaluation.kind).toBe("estimated");
+        if (evaluation.kind !== "estimated") return;
+        expect(evaluation.result.impacts!.total.energy.median).toBeGreaterThan(0);
+    });
+
+    it("refuses a provider without models, without failure", () => {
+        const mappings = { ...MODEL_MAPPINGS, chatgpt: undefined };
+        expect(evaluateCapturedResponse(capturedResponse(), now, mappings)).toMatchObject({
+            kind: "no-models",
+            error: new Error("no models for chatgpt yet"),
+        });
+    });
+
+    it("fails a reply EcoLogits returns no impacts for, with its error codes", () => {
+        const mappings = withChatgpt({ fallback: "no-such-model" });
+        const evaluation = evaluateCapturedResponse(
+            capturedResponse({ rawModel: null }),
+            now,
+            mappings,
+        );
+        expect(evaluation).toMatchObject({ kind: "not-estimated", result: { impacts: null } });
+        if (evaluation.kind !== "not-estimated") return;
+        expect(evaluation.failure).toBe(evaluation.result.errors.map((e) => e.code).join(", "));
+        expect(evaluation.failure).not.toBe("");
+    });
+
+    it("fails a reply whose computation throws, keeping the error", () => {
+        const error = new Error("boom");
+        const mappings = withChatgpt({
+            canonicalize: () => {
+                throw error;
+            },
+        });
+        expect(
+            evaluateCapturedResponse(capturedResponse({ rawModel: "anything" }), now, mappings),
+        ).toEqual({ kind: "crashed", error, failure: "boom" });
+    });
 });
 
 describe("processCapturedResponse", () => {
