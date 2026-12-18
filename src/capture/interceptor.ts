@@ -298,7 +298,7 @@ type XhrWindow = { XMLHttpRequest: typeof XMLHttpRequest; location: { href: stri
 
 /**
  * Patches `win.XMLHttpRequest` so reply streams matched by a provider endpoint are parsed as they
- * load (Gemini streams its replies over XHR). The new part of `responseText` is fed on each
+ * load. The new part of `responseText` is fed on each
  * progress; the page's requests and listeners are left untouched, and the patch never throws on
  * its own.
  */

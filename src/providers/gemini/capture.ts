@@ -1,5 +1,5 @@
-import { ProtoMessage } from "../../capture/decoders/protobuf";
-import { WebChannelDecoder } from "../../capture/decoders/webchannel";
+import { NdjsonDecoder } from "../../capture/decoders/ndjson";
+import { stringOrNull } from "../../capture/decoders/json";
 import type {
     ParseOutcome,
     ProviderCapture,
@@ -11,32 +11,57 @@ import type {
 /**
  * Gemini web app (gemini.google.com).
  *
- * A conversation turn is a WebChannel session (`VER=8`) on
- * `geminiweb-pa.clients6.google.com/v1/processSession`, over XHR:
- * - `POST ?RID={n}` without `SID` opens it, answering `[[0,["c",SID,…]]]`;
- * - `POST ?SID=…&RID={n}` forward requests send base64 protobuf messages in a form-encoded
- *   `req0___data__` field (session settings, the prompt text, then the submit);
- * - `GET ?SID=…&RID=rpc&TYPE=xmlhttp` streams the server messages, the reply among them;
- * - `POST ?…&TYPE=terminate` closes it once the reply is complete.
+ * A turn is a `POST /_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate`
+ * (`?bl=…&f.sid=…&hl=…&_reqid=…&rt=c`) over fetch, whose response streams Google's chunked JSON:
+ * `)]}'`, a blank line, then chunks `<length>\n<line>\n`, the length counting the UTF-16 units of
+ * the line and of the line feeds around it. Each line is a JSON array of envelopes:
+ * - `["wrb.fr", null, "<turn>"]`: an update of the turn, as a JSON string;
+ * - `["di", …]`, `["af.httprm", …]`, `["e", …]`: timings and the end of the response.
  *
- * The back channel streams `["noop"]` keep-alives and `[base64 protobuf]` messages. Their
- * schema is not public; the fields read here were found in recorded streams. Each message is an
- * update `{ 2: { 1: sequence, 7: { 1: event } } }`, whose event `{ 1: final, 4: { 4: turn } }`
- * carries the state of the turn so far:
- * - `2: { 1: conversation id (c_…), 2: response id (r_…) }`; the page keys the turn by the
- *   response id without its `r_` prefix, which the message id drops too;
- * - `5: candidate { 1: id (rc_…), 2: { 1: whole text so far } }`;
- * - `43`: the model's label, as in the model picker (`3.5 Flash-Lite`);
- * - `45: { 2: action }`: the "Answer now" action that skips the thinking, offered by a reasoning
- *   model only (`3.8 Raisonnement` in French), whose thoughts are not streamed, nor any summary;
- * - other updates: settings, the conversation title (`11`), tokens.
- * The update with `final: 1` closes the reply; the session goes on with the title.
+ * The turn is a JSPB message, an array whose index `n - 1` holds field `n`; a trailing object
+ * holds fields by number. Its schema is not public; the fields read here were found in recorded
+ * streams:
+ * - `[1]`: `[conversation id (c_…), response id (r_…)]`; the page keys the turn by the response
+ *   id without its `r_` prefix, which the message id drops too;
+ * - `[4][0]`: the candidate, `[id (rc_…), [whole text so far], …]`, whose `[8]` is `[1]` while it
+ *   streams and `[2]` on the final update;
+ * - `[42]`: the model's label (`4 Hydrogen`), as the model picker names it;
+ * - `[44][1]`: the "Answer now" action that skips the thinking, offered by a reasoning model
+ *   whose thoughts are not streamed, nor any summary (`[44][0]` holds the other actions:
+ *   Longer, Shorter, Try again…);
+ * - updates holding only `[1]` and a trailing object: the response id and a token (`18`, `21`)
+ *   first, then the conversation title (`11`) and more tokens once the reply is complete.
+ * Each update repeats the whole text so far; the final one closes the reply. A reply stopped by
+ * the user ends with a final update too, holding the text generated so far: the page stops it
+ * with a separate request, so the stream is not aborted.
  */
 
-const SESSION_PATH = /^\/v1\/processSession$/;
+const STREAM_PATH =
+    /^\/_\/BardChatUi\/data\/assistant\.lamda\.BardFrontendService\/StreamGenerate$/;
+
+/** The candidate's state on its final update. */
+const FINAL = 2;
+
+/** The value at a path of array indices, `undefined` when any step is not an array. */
+function at(value: unknown, ...path: number[]): unknown {
+    return path.reduce<unknown>(
+        (node, index) => (Array.isArray(node) ? (node as unknown[])[index] : undefined),
+        value,
+    );
+}
+
+function parseArray(text: string): unknown[] | null {
+    try {
+        const parsed: unknown = JSON.parse(text);
+        return Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
 
 class GeminiParser implements StreamParser {
-    private readonly decoder = new WebChannelDecoder();
+    // Chunk lengths and the `)]}'` prefix are lines that do not parse as arrays.
+    private readonly decoder = new NdjsonDecoder();
     private text = "";
     private model: string | null = null;
     private messageId: string | null = null;
@@ -44,10 +69,11 @@ class GeminiParser implements StreamParser {
     private done = false;
 
     push(text: string): void {
-        for (const payload of this.decoder.push(text)) this.handlePayload(payload);
+        for (const line of this.decoder.push(text)) this.handleLine(line);
     }
 
     finish(end: StreamEnd): ParseOutcome {
+        for (const line of this.decoder.flush()) this.handleLine(line);
         const partial = !this.done && end === "aborted";
         if (!this.done && !partial)
             return { kind: "skip", reason: "stream ended before the final update" };
@@ -65,28 +91,32 @@ class GeminiParser implements StreamParser {
         };
     }
 
-    private handlePayload(payload: unknown): void {
-        if (!Array.isArray(payload) || typeof payload[0] !== "string") return;
-        const event = ProtoMessage.fromBase64(payload[0])?.message(2, 7, 1);
-        const turn = event?.message(4, 4);
-        if (!event || !turn || this.done) return;
-        // Each update repeats the whole text so far.
-        const text = turn.message(5, 2)?.string(1);
-        if (text) this.text = text;
-        this.model = turn.string(43) ?? this.model;
-        this.messageId = turn.message(2)?.string(2)?.replace(/^r_/, "") ?? this.messageId;
-        if (turn.message(45, 2)) this.hiddenReasoning = true;
-        if (event.varint(1) === 1 && this.text !== "") this.done = true;
+    private handleLine(line: string): void {
+        for (const envelope of parseArray(line) ?? []) {
+            if (!Array.isArray(envelope) || envelope[0] !== "wrb.fr") continue;
+            const turn = typeof envelope[2] === "string" ? parseArray(envelope[2]) : null;
+            if (turn !== null) this.handleTurn(turn);
+        }
+    }
+
+    private handleTurn(turn: unknown[]): void {
+        if (this.done) return;
+        const candidate = at(turn, 4, 0);
+        const text = stringOrNull(at(candidate, 1, 0));
+        if (text !== null) this.text = text;
+        this.model = stringOrNull(turn[42]) ?? this.model;
+        this.messageId = stringOrNull(at(turn, 1, 1))?.replace(/^r_/, "") ?? this.messageId;
+        if (at(turn, 44, 1) != null) this.hiddenReasoning = true;
+        if (at(candidate, 8, 0) === FINAL && this.text !== "") this.done = true;
     }
 }
 
-export const geminiSessionEndpoint: ReplyEndpoint = {
-    method: "GET",
-    host: "geminiweb-pa.clients6.google.com",
-    path: SESSION_PATH,
+export const geminiStreamEndpoint: ReplyEndpoint = {
+    method: "POST",
+    path: STREAM_PATH,
     createParser: () => new GeminiParser(),
 };
 
-export const geminiCapture: ProviderCapture = { endpoints: [geminiSessionEndpoint] };
+export const geminiCapture: ProviderCapture = { endpoints: [geminiStreamEndpoint] };
 
 export default geminiCapture;

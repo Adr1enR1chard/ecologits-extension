@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseText } from "../../src/capture/adapter-contract";
-import { ProtoMessage } from "../../src/capture/decoders/protobuf";
-import { WebChannelDecoder } from "../../src/capture/decoders/webchannel";
 import type { ParseOutcome, StreamEnd } from "../../src/capture/types";
 import { CAPTURED_PROVIDERS } from "../../src/providers/registry";
 import { FIXTURES, fixtureRequest } from "../../test/fixtures";
@@ -11,7 +9,6 @@ import claudeFixtures from "../../test/fixtures/claude/fixtures";
 import geminiFixtures from "../../test/fixtures/gemini/fixtures";
 import { anonymiseStream } from "./anonymise";
 import { findPersonalData, maskText } from "./personal-data";
-import { encodeVarint, toBase64 } from "./protobuf-tree";
 
 const ID_A = "3f2b8c1e-9d4a-4e7b-8c2d-1a5f6e7d8c9b";
 const ID_B = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
@@ -206,80 +203,88 @@ describe("anonymiseStream: NDJSON", () => {
     });
 });
 
-/** A protobuf message of varint, string and sub-message fields, in order. */
-function proto(...fields: [number, number | string | Uint8Array][]): Uint8Array {
-    const parts = fields.flatMap(([number, value]) => {
-        if (typeof value === "number") return [encodeVarint(number * 8), encodeVarint(value)];
-        const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
-        return [encodeVarint(number * 8 + 2), encodeVarint(bytes.length), bytes];
-    });
-    return Uint8Array.from(parts.flatMap((part) => [...part]));
+/** Google's chunked JSON: `)]}'`, then each line of envelopes behind its length. */
+function chunked(...lines: unknown[][]): string {
+    return (
+        ")]}'\n\n" +
+        lines
+            .map((line) => `\n${JSON.stringify(line)}\n`)
+            .map((chunk) => `${chunk.length}${chunk}`)
+            .join("")
+    );
 }
 
-/** A WebChannel back channel of `payloads`, one batch each. */
-function webChannel(...payloads: unknown[]): string {
-    return payloads
-        .map((payload, i) => JSON.stringify([[i + 1, payload]]))
-        .map((batch) => `${batch.length}\n${batch}`)
-        .join("");
+/** The complete lines of a chunked JSON stream, parsed, checking each chunk's length. */
+function chunks(text: string): unknown[][] {
+    const lines: unknown[][] = [];
+    const chunk = /(\d+)(\n[^\n]*\n)/y;
+    chunk.lastIndex = ")]}'\n\n".length;
+    for (let match = chunk.exec(text); match !== null; match = chunk.exec(text)) {
+        expect(match[2]!.length).toBe(Number(match[1]));
+        lines.push(JSON.parse(match[2]!) as unknown[]);
+    }
+    return lines;
 }
 
-describe("anonymiseStream: WebChannel", () => {
-    /** A Gemini update whose turn holds `turn`'s fields. */
-    const update = (final: number, ...turn: [number, number | string | Uint8Array][]) =>
-        toBase64(
-            proto([
-                2,
-                proto([1, 1], [7, proto([1, proto([1, final], [4, proto([4, proto(...turn)])])])]),
-            ]),
-        );
+describe("anonymiseStream: chunked JSON", () => {
+    /** A `wrb.fr` envelope carrying `message`. */
+    const envelope = (message: unknown[]) => ["wrb.fr", null, JSON.stringify(message)];
+    const turn = [
+        null,
+        ["c_ba90b6562ce3d3fd", "r_27657c0c6cfb758a"],
+        { 18: "r_27657c0c6cfb758a", 21: ["NFm937KK0pzxl3mvIhPA6hQKwz3dd4dlsBn2bmS99Ls"] },
+        null,
+        [["rc_9bb7980f5c5c0770", ["Été à Paris, 23 °C"], null, null, null, null, null, null, [2]]],
+        ["Paris, France", "Near you", false, 48.85],
+    ];
 
-    it("anonymises each protobuf message by field path and recomputes the length prefixes", () => {
-        const text = webChannel(
-            ["noop"],
+    it("anonymises each JSPB message by path and recomputes the chunk lengths", () => {
+        const labelled = [...turn, ...Array<null>(36), "4 Hydrogen"];
+        const text = chunked(
+            [envelope(labelled)],
             [
-                update(
-                    1,
-                    [2, proto([1, "c_ba90b6562ce3d3fd"], [2, "r_27657c0c6cfb758a"])],
-                    [5, proto([1, "rc_9bb7980f5c5c0770"], [2, proto([1, "Été à Paris, 23 °C"])])],
-                    [6, proto([1, "Paris, France"], [3, 7])],
-                    [21, proto([1, "NFm937KK0pzxl3mvIhPA6hQKwz3dd4dlsBn2bmS99Ls"])],
-                    [43, "3.5 Flash-Lite"],
-                ),
+                ["di", 42],
+                ["af.httprm", 41, "-4192", 7],
             ],
         );
         const anonymised = anonymiseStream(geminiFixtures.rules, text);
 
-        const payloads = new WebChannelDecoder().push(anonymised) as string[][];
-        expect(payloads[0]).toEqual(["noop"]);
-        const event = ProtoMessage.fromBase64(payloads[1]![0]!)!.message(2, 7, 1)!;
-        const turn = event.message(4, 4)!;
-        expect(event.varint(1)).toBe(1);
-        expect(turn.message(2)!.string(1)).toBe(ZERO_1);
-        expect(turn.message(2)!.string(2)).toBe(ZERO_2);
-        expect(turn.message(5)!.string(1)).toBe("00000000-0000-4000-8000-000000000003");
-        expect(turn.message(5, 2)!.string(1)).toBe("xxx x xxxxx, 00 °x");
-        expect(turn.message(6)!.string(1)).toBe("REDACTED");
-        expect(turn.message(6)!.varint(3)).toBe(0);
-        expect(turn.message(21)!.string(1)).toBe("REDACTED");
-        expect(turn.string(43)).toBe("3.5 Flash-Lite");
+        const [first, last] = chunks(anonymised);
+        const message = JSON.parse((first![0] as string[])[2]!) as unknown[];
+        expect(message[1]).toEqual([ZERO_1, ZERO_2]);
+        expect(message[2]).toEqual({ 18: ZERO_2, 21: ["REDACTED"] });
+        expect(message[4]).toEqual([
+            [
+                "00000000-0000-4000-8000-000000000003",
+                ["xxx x xxxxx, 00 °x"],
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                [2],
+            ],
+        ]);
+        expect(message[5]).toEqual(["REDACTED", "REDACTED", false, 0]);
+        expect(message[42]).toBe("4 Hydrogen");
+        expect(last).toEqual([
+            ["di", 42],
+            ["af.httprm", 41, "-0000", 7],
+        ]);
         expect(findPersonalData(anonymised)).toEqual([]);
     });
 
-    it("masks text whose bytes also read as a message of numbers only", () => {
-        // `I` is the key of a fixed64 field 9, and so on to the end of the text.
-        const cut = "Il n’existe pas une techno";
-        const text = webChannel([update(0, [5, proto([2, proto([1, cut])])])]);
-        const anonymised = anonymiseStream(geminiFixtures.rules, text);
-
-        const payloads = new WebChannelDecoder().push(anonymised) as string[][];
-        const turn = ProtoMessage.fromBase64(payloads[0]![0]!)!.message(2, 7, 1, 4, 4)!;
-        expect(turn.message(5, 2)!.string(1)).toBe("xx x’xxxxxx xxx xxx xxxxxx");
+    it("anonymises the line a truncated stream ends in", () => {
+        const text = chunked([envelope(turn)]);
+        const cut = text.slice(0, text.indexOf("Paris"));
+        const anonymised = anonymiseStream(geminiFixtures.rules, cut);
+        expect(anonymised).not.toContain("Été");
+        expect(anonymised).toContain(ZERO_2);
     });
 
-    it("finds personal data in the protobuf messages of a stream", () => {
-        const text = webChannel([update(0, [2, proto([1, ID_A])])]);
-        // Once per message holding it, read as a string.
+    it("finds personal data in the messages of a stream", () => {
+        const text = chunked([envelope([null, [ID_A]])]);
         const found = new Set(findPersonalData(text).map(({ kind, match }) => `${kind} ${match}`));
         expect(found).toEqual(new Set([`uuid ${ID_A}`]));
     });

@@ -62,12 +62,12 @@ search results, URLs, titles, DIL code) has its letters replaced by `x` and its 
 keeping punctuation, spaces and lengths, so fragments still concatenate to their merged message.
 Structural values (`content_type`, `role`, `status`, `p`, `o`, model slugs…) are kept.
 
-Gemini streams a WebChannel back channel, `<length>\n[[id,[payload]]]` batches of base64 protobuf
-messages, without field names. Each message is decoded, its fields classified by their path of
-field numbers (`2.7.1.4.4.2.1` for the conversation id) as JSON values by their key, numbers
-kept, then encoded back, and each batch's length prefix recomputed. A length-delimited field is
-read as a sub-message when its bytes are one, else as a string. `test/committed-fixtures.test.ts`
-searches these messages by the strings they hold.
+Gemini streams Google's chunked JSON, `)]}'` then `<length>\n<line>\n` chunks whose lines hold
+`["wrb.fr", null, "<message>"]` envelopes, the message a JSPB array as a JSON string. Each message
+is anonymised value by value, its values classified by their path of array indices and object
+keys from the message root (`4.0.1.0` for the reply text) as JSON values by their key, a listed
+path covering everything below it, numbers kept, and each chunk's length recomputed.
+`test/committed-fixtures.test.ts` searches these messages by the strings they hold, unescaped.
 
 ## DOM snapshots
 
