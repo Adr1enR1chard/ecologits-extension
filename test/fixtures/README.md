@@ -69,6 +69,15 @@ kept, then encoded back, and each batch's length prefix recomputed. A length-del
 read as a sub-message when its bytes are one, else as a string. `test/committed-fixtures.test.ts`
 searches these messages by the strings they hold.
 
+Claude streams a Connect server stream (`.connect`, committed as raw bytes): envelopes of a flag
+byte, a big-endian length and a protobuf message, gzipped under flag `0x01`, the JSON trailer
+under `0x02`. Its interceptor record holds it in base64 (`encoding: "base64"`): paste that in
+`claude/<case>.connect`, and `pnpm fixtures:anonymise` writes the bytes back. Each message is
+anonymised as a Gemini one, by field path (`1.1.3.1` for a message id), its envelope compressed
+again when it was, and the trailer kept. Parsers and tests read it as a binary string, one
+character per byte. A case whose stream itself says the reply was stopped (`stopInStream`) is
+partial however the stream ended.
+
 ## DOM snapshots
 
 `<provider>/<case>.html` is the outerHTML of the element holding a conversation's replies, enough
