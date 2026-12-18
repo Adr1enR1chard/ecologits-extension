@@ -13,3 +13,7 @@ coverage/
 test-results/
 playwright-report/
 .claude/worktrees/
+
+# pnpm provider:record: the signed-in browser profiles, and the recordings, which hold conversations.
+.recorder-profile/
+recordings/
