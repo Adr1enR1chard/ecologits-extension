@@ -48,13 +48,15 @@ function isSkipOrPartial(outcome: ParseOutcome): boolean {
 /**
  * Checks that an adapter parses its recorded `fixtures` (name → stream text) the same way
  * whatever the chunking, only returns complete replies from complete streams and partial ones
- * from streams the page aborted, and survives malformed input.
+ * from streams the page aborted, and survives malformed input. `stoppedInStream` names the
+ * fixtures whose stream itself says the reply was stopped: partial however the stream ended.
  */
 export function describeAdapterContract(
     name: string,
     adapter: ParserFactory,
     request: CapturedRequest,
     fixtures: Readonly<Record<string, string>>,
+    stoppedInStream: ReadonlySet<string> = new Set(),
 ): void {
     const parse = (text: string, chunkSize?: number, end?: StreamEnd) =>
         parseText(adapter, request, text, chunkSize, end);
@@ -90,7 +92,7 @@ export function describeAdapterContract(
                 const text = fixtures[fixture]!;
                 const complete = parse(text);
                 if (complete.kind === "reply") {
-                    expect(complete.reply.partial).toBe(false);
+                    expect(complete.reply.partial).toBe(stoppedInStream.has(fixture));
                     expect(parse(text, Infinity, "aborted")).toEqual(complete);
                     expect(parse(text, Infinity, "failed")).toEqual(complete);
                 }
