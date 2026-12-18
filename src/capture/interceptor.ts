@@ -1,7 +1,9 @@
 import { isCapturedProvider, providerForHost, type CapturedProvider } from "../providers/registry";
 import type { CaptureMessage } from "./channel";
+import { binaryString } from "./decoders/connect";
 import type {
     CapturedRequest,
+    ParsedReply,
     ProviderCapture,
     ReplyEndpoint,
     StreamEnd,
@@ -27,7 +29,9 @@ export interface RecordedStream {
     url: string;
     /** Why the stream ended: `"done"`, or the interruption error. */
     end: string;
+    /** The body: as text, or in base64 for a `binary` endpoint. */
     text: string;
+    encoding: "text" | "base64";
 }
 
 interface CaptureContext {
@@ -60,6 +64,8 @@ interface DescribedRequest {
     request: CapturedRequest;
     /** The `Request` carrying the body, when it was not passed in `init`. */
     bodySource: Request | null;
+    /** The signal the page may abort the request with. */
+    signal: AbortSignal | null;
 }
 
 function describeRequest(
@@ -72,7 +78,8 @@ function describeRequest(
     const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
     const body = typeof init?.body === "string" ? init.body : null;
     const bodySource = isRequest && init?.body === undefined ? input : null;
-    return { request: { url, method, body }, bodySource };
+    const signal = init?.signal ?? (isRequest ? input.signal : null);
+    return { request: { url, method, body }, bodySource, signal };
 }
 
 /** A provider endpoint a request was matched to. */
@@ -157,6 +164,7 @@ class StreamCapture {
         if (this.context.record) this.recorded.push(text);
         try {
             this.parser.push(text);
+            for (const reply of this.parser.take?.() ?? []) this.emitReply(reply);
             return true;
         } catch (error) {
             this.parseError = error;
@@ -164,26 +172,24 @@ class StreamCapture {
         }
     }
 
-    /** Emits the outcome, `end` being `"done"` or the interruption error. */
-    end(streamEnd: StreamEnd, end: string): void {
+    /**
+     * Emits the outcome, `end` being `"done"` or the interruption error. `binary`: the text pushed
+     * is a binary string, recorded in base64.
+     */
+    end(streamEnd: StreamEnd, end: string, binary = false): void {
         const { provider, request, context } = this;
-        const { emit, now, debug, record } = context;
-        record?.({ url: request.url.href, end, text: this.recorded.join("") });
+        const { emit, debug, record } = context;
+        const text = this.recorded.join("");
+        record?.({
+            url: request.url.href,
+            end,
+            ...(binary ? { text: btoa(text), encoding: "base64" } : { text, encoding: "text" }),
+        });
         if (this.parseError === null) {
             try {
                 const outcome = this.parser.finish(streamEnd);
-                if (outcome.kind === "reply") {
-                    const latencyMs = now() - this.startedAt;
-                    const payload = { ...outcome.reply, provider, latencyMs };
-                    debug("reply captured", {
-                        ...payload,
-                        outputText: `${payload.outputText.length} chars`,
-                        reasoningText: `${payload.reasoningText?.length ?? 0} chars`,
-                    });
-                    emit({ type: "captured-response", payload });
-                } else {
-                    debug("reply skipped", outcome.reason);
-                }
+                if (outcome.kind === "reply") this.emitReply(outcome.reply);
+                else debug("reply skipped", outcome.reason);
                 return;
             } catch (error) {
                 this.parseError = error;
@@ -191,6 +197,18 @@ class StreamCapture {
         }
         debug("parse failed", this.parseError);
         emit({ type: "adapter-failure", provider, error: errorMessage(this.parseError) });
+    }
+
+    private emitReply(reply: ParsedReply): void {
+        const { emit, now, debug } = this.context;
+        const latencyMs = now() - this.startedAt;
+        const payload = { ...reply, provider: this.provider, latencyMs };
+        debug("reply captured", {
+            ...payload,
+            outputText: `${payload.outputText.length} chars`,
+            reasoningText: `${payload.reasoningText?.length ?? 0} chars`,
+        });
+        emit({ type: "captured-response", payload });
     }
 }
 
@@ -200,6 +218,7 @@ async function capture(
     request: CapturedRequest,
     requestBody: Promise<string | null>,
     body: ReadableStream<Uint8Array>,
+    signal: AbortSignal | null,
     startedAt: number,
     context: CaptureContext,
 ): Promise<void> {
@@ -214,14 +233,17 @@ async function capture(
         void reader.cancel();
         return;
     }
+    const binary = matched.endpoint.binary === true;
     const decoder = new TextDecoder();
+    const decode = (value: Uint8Array) =>
+        binary ? binaryString(value) : decoder.decode(value, { stream: true });
     let end = "done";
     let streamEnd: StreamEnd = "done";
     try {
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (!run.push(decoder.decode(value, { stream: true }))) {
+            if (!run.push(decode(value))) {
                 void reader.cancel();
                 break;
             }
@@ -230,11 +252,12 @@ async function capture(
         // The page aborted the request or the network failed. ChatGPT aborts its own request
         // once the reply is complete, so let the parser decide from what it received.
         context.debug("stream interrupted", error);
+        // claude.ai aborts with its own reason (`own`), which body reads reject with.
         end = String(error);
-        streamEnd = isAbort(error) ? "aborted" : "failed";
+        streamEnd = isAbort(error) || signal?.aborted === true ? "aborted" : "failed";
     }
-    run.push(decoder.decode());
-    run.end(streamEnd, end);
+    if (!binary) run.push(decoder.decode());
+    run.end(streamEnd, end, binary);
 }
 
 /**
@@ -282,7 +305,8 @@ export function installFetchInterceptor(win: FetchWindow, options: InterceptorOp
                 if (copy) {
                     const { emit } = options;
                     const context = { emit, now, debug, record: options.record };
-                    void capture(matched, request, requestBody, copy, startedAt, context);
+                    const { signal } = described;
+                    void capture(matched, request, requestBody, copy, signal, startedAt, context);
                 }
             }
         } catch {
@@ -335,7 +359,10 @@ export function installXhrInterceptor(win: XhrWindow, options: InterceptorOption
                         status: xhr.status,
                         contentType: xhr.getResponseHeader("content-type"),
                     });
-                    const isText = xhr.responseType === "" || xhr.responseType === "text";
+                    // Binary endpoints are only read from `fetch`, as bytes.
+                    const isText =
+                        (xhr.responseType === "" || xhr.responseType === "text") &&
+                        matched.endpoint.binary !== true;
                     const ok = xhr.status >= 200 && xhr.status < 300;
                     run =
                         ok && isText
