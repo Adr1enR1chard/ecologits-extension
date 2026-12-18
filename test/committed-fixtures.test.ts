@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readStream } from "../scripts/fixtures/connect";
 import { findPersonalData, ZeroedIds } from "../scripts/fixtures/personal-data";
 import { sanitiseSnapshot } from "../scripts/fixtures/snapshot";
 
@@ -23,7 +24,7 @@ describe("committed fixtures", () => {
     });
 
     it.each(files)("%s holds no personal data", (file) => {
-        expect(findPersonalData(readFileSync(join(FIXTURES, file), "utf8"))).toEqual([]);
+        expect(findPersonalData(readStream(join(FIXTURES, file)))).toEqual([]);
     });
 });
 

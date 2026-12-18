@@ -81,7 +81,7 @@ stream with `pnpm fixtures:anonymise` before making it a fixture.
    endpoint and the DOM anchors. Declare the
    reply endpoint in `capture.ts` (copy `claude/`): endpoints only declare a method
    (`POST` by default) and a path, hosts are checked by the interceptor; an endpoint on an API
-   host that is not among the provider's hosts declares it in `host` (see `gemini/`). The development build
+   host that is not among the provider's hosts declares it in `host`. The development build
    only records the streams of a declared endpoint.
 3. Write `test/fixtures/<id>/fixtures.ts` (copy `claude/fixtures.ts`): an endpoint URL and the
    anonymiser's rules. Record a first stream from the DevTools console and anonymise it with

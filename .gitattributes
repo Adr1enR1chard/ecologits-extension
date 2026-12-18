@@ -1,0 +1,2 @@
+# Recorded Connect streams (claude.ai) are raw bytes.
+*.connect binary

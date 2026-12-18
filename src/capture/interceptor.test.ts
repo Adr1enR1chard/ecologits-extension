@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { chatgptConversationEndpoint } from "../providers/chatgpt/conversation";
-import { claudeCompletionEndpoint } from "../providers/claude/capture";
+import { claudeCompletionEndpoint } from "../providers/claude/completion";
+import { claudeTimelineEndpoint } from "../providers/claude/timeline";
 import { parseText } from "./adapter-contract";
 import type { CaptureMessage } from "./channel";
 import {
@@ -24,7 +25,23 @@ function streamResponse(
     text: string,
     { status = 200, failAfter = Infinity, error = abortError } = {},
 ): Response {
-    const bytes = new TextEncoder().encode(text);
+    return bytesResponse(new TextEncoder().encode(text), { status, failAfter, error });
+}
+
+/**
+ * A response streaming `bytes` in small chunks, optionally erroring after `failAfter` chunks, or
+ * staying open once they are sent (`open`).
+ */
+function bytesResponse(
+    bytes: Uint8Array,
+    {
+        status = 200,
+        failAfter = Infinity,
+        error = abortError as () => unknown,
+        open = false,
+        contentType = "text/event-stream",
+    } = {},
+): Response {
     let offset = 0;
     let chunks = 0;
     const body = new ReadableStream<Uint8Array>({
@@ -32,6 +49,8 @@ function streamResponse(
             if (chunks++ >= failAfter) {
                 controller.error(error());
             } else if (offset >= bytes.length) {
+                // An open stream sends nothing more: its pull never resolves.
+                if (open) return new Promise<void>(() => undefined);
                 controller.close();
             } else {
                 // Split inside multi-byte characters too.
@@ -40,7 +59,7 @@ function streamResponse(
             }
         },
     });
-    return new Response(body, { status, headers: { "content-type": "text/event-stream" } });
+    return new Response(body, { status, headers: { "content-type": contentType } });
 }
 
 const chatgpt = (endpoint: ReplyEndpoint = chatgptConversationEndpoint): Captures => ({
@@ -164,7 +183,7 @@ describe("installFetchInterceptor", () => {
         await (await win.fetch(URL_CONVERSATION, post)).text();
         await new Promise((resolve) => setTimeout(resolve, 20));
 
-        expect(records).toEqual([{ url: URL_CONVERSATION, end: "done", text }]);
+        expect(records).toEqual([{ url: URL_CONVERSATION, end: "done", text, encoding: "text" }]);
     });
 
     it("leaves unmatched requests alone", async () => {
@@ -363,6 +382,109 @@ describe("installFetchInterceptor on claude.ai", () => {
     });
 });
 
+describe("installFetchInterceptor on claude.ai's timeline", () => {
+    const TIMELINE =
+        "https://claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/StreamTimeline";
+    const timelineFixture = (name: string) =>
+        new Uint8Array(
+            readFileSync(new URL(`../../test/fixtures/claude/${name}.connect`, import.meta.url)),
+        );
+    const binary = (bytes: Uint8Array) => String.fromCharCode(...bytes);
+    const timeline = [claudeTimelineEndpoint, TIMELINE, null] as const;
+    const connect = { contentType: "application/connect+proto" };
+
+    function setupTimeline(response: () => Response) {
+        const records: RecordedStream[] = [];
+        const original = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+            response(),
+        );
+        const win = {
+            fetch: original as typeof fetch,
+            location: { href: "https://claude.ai/new" },
+        };
+        const messages: CaptureMessage[] = [];
+        installFetchInterceptor(win, {
+            captures: { claude: { endpoints: [claudeTimelineEndpoint] } },
+            emit: (m) => messages.push(m),
+            now: () => 1000,
+            record: (stream) => records.push(stream),
+        });
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+        return { win, messages, records, settle };
+    }
+
+    it("captures a reply from the bytes as soon as it is complete, the stream still open", async () => {
+        const bytes = timelineFixture("timeline-second-turn");
+        const { win, messages, records, settle } = setupTimeline(() =>
+            bytesResponse(bytes, { ...connect, open: true }),
+        );
+        const controller = new AbortController();
+        const response = await win.fetch(TIMELINE, { method: "POST", signal: controller.signal });
+        void response.body!.getReader().read();
+        await settle();
+
+        const reply = parsedReply(binary(bytes), "done", ...timeline);
+        expect(messages).toEqual([
+            {
+                type: "captured-response",
+                payload: { provider: "claude", ...reply, latencyMs: 0 },
+            },
+        ]);
+        expect(reply.messageId).toMatch(/-hub-reply$/);
+        expect(records).toEqual([]);
+    });
+
+    it("captures a stopped reply as partial and records the stream in base64", async () => {
+        const bytes = timelineFixture("timeline-stopped");
+        const { win, messages, records, settle } = setupTimeline(() =>
+            bytesResponse(bytes, connect),
+        );
+        const response = await win.fetch(TIMELINE, { method: "POST" });
+        await response.arrayBuffer();
+        await settle();
+
+        expect(messages).toEqual([
+            {
+                type: "captured-response",
+                payload: expect.objectContaining({ provider: "claude", partial: true }),
+            },
+        ]);
+        expect(records).toEqual([
+            {
+                url: TIMELINE,
+                end: "done",
+                text: Buffer.from(bytes).toString("base64"),
+                encoding: "base64",
+            },
+        ]);
+    });
+
+    it("takes a stream the page aborted with its own reason as aborted: a partial reply", async () => {
+        const bytes = timelineFixture("timeline-reply");
+        const controller = new AbortController();
+        // Cut before the reply is marked complete.
+        const failAfter = Math.floor(bytes.length / 50 / 2) + 30;
+        const own = () => {
+            controller.abort("own");
+            return "own";
+        };
+        const { win, messages, records, settle } = setupTimeline(() =>
+            bytesResponse(bytes, { ...connect, failAfter, error: own }),
+        );
+        const response = await win.fetch(TIMELINE, { method: "POST", signal: controller.signal });
+        await response.arrayBuffer().catch(() => undefined);
+        await settle();
+
+        expect(records.map((r) => r.end)).toEqual(["own"]);
+        expect(messages).toEqual([
+            {
+                type: "captured-response",
+                payload: expect.objectContaining({ provider: "claude", partial: true }),
+            },
+        ]);
+    });
+});
+
 /**
  * An `XMLHttpRequest` the test drives: `respond` sets the headers, `load` streams the body in small
  * chunks, firing the events a browser fires. A new class per test, since the interceptor patches
@@ -448,7 +570,7 @@ describe("installXhrInterceptor", () => {
                 payload: { provider: "chatgpt", ...parsedReply(text), latencyMs: 500 },
             },
         ]);
-        expect(records).toEqual([{ url: URL_CONVERSATION, end: "done", text }]);
+        expect(records).toEqual([{ url: URL_CONVERSATION, end: "done", text, encoding: "text" }]);
     });
 
     it("passes the page's calls through unchanged", () => {

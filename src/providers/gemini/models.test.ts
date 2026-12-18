@@ -17,7 +17,8 @@ describe("Gemini model names", () => {
         });
     });
 
-    it.each(["Nano Banana", "1.0 Ultra", ""])("%s falls back", (slug) => {
+    // The picker's codenames on StreamGenerate (2026-12): no EcoLogits model is known for them.
+    it.each(["4 Hydrogen", "4 Neon", "Nano Banana", "1.0 Ultra", ""])("%s falls back", (slug) => {
         expect(resolveModel("gemini", slug)).toMatchObject({
             model: geminiModels.fallback,
             approximated: true,

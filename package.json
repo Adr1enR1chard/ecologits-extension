@@ -27,6 +27,7 @@
     },
     "dependencies": {
         "@ecologits/ecologits.js": "3.0.0",
+        "fflate": "^0.8.4",
         "gpt-tokenizer": "^4.0.0",
         "preact": "^11.0.1"
     },

@@ -1,29 +1,25 @@
 import { NdjsonDecoder } from "../../src/capture/decoders/ndjson";
 import { SseDecoder } from "../../src/capture/decoders/sse";
-import { parseJsonTree, type JsonNode, type ObjectNode } from "./json-tree";
+import { isChunkedJson, rewriteChunkedJson } from "./chunked-json";
+import { parseJsonTree, type JsonNode, type ObjectNode, type StringNode } from "./json-tree";
 import { looksLikeToken, maskAround, maskText, ZeroedIds } from "./personal-data";
-import {
-    asMessage,
-    asString,
-    decodeMessage,
-    encodeMessage,
-    fromBase64,
-    toBase64,
-} from "./protobuf-tree";
+import { asMessage, asString, decodeMessage, encodeMessage } from "./protobuf-tree";
+import { isConnect, rewriteConnect } from "./connect";
 import type { FixtureRules } from "./rules";
-import { isWebChannel, rewriteWebChannel } from "./webchannel";
 
 /**
  * Turns a raw recorded stream into a fixture safe to commit (see `test/fixtures/README.md`):
  * structural values are kept, ids become zeroed UUIDs (the same id always the same one, so
  * references between events still hold), tokens and account details become `REDACTED`, and
  * every other string is masked. Only values and the UUIDs of keys are rewritten: event lines,
- * line endings, padding and key order are kept. A WebChannel stream (Gemini) has its base64
- * protobuf messages anonymised field by field instead (`anonymiseWebChannel`). Pass the `ids` of
+ * line endings, padding and key order are kept. A chunked JSON stream (Gemini) has its JSPB
+ * messages anonymised by path instead (`anonymiseChunkedJson`), and a Connect stream (Claude, a
+ * binary string) its protobuf messages field by field (`anonymiseConnect`). Pass the `ids` of
  * the case's DOM snapshot (`sanitiseSnapshot`) to map the ids of both alike.
  */
 export function anonymiseStream(rules: FixtureRules, text: string, ids = new ZeroedIds()): string {
-    if (isWebChannel(text)) return anonymiseWebChannel(rules, text, ids);
+    if (isChunkedJson(text)) return anonymiseChunkedJson(rules, text, ids);
+    if (isConnect(text)) return anonymiseConnect(rules, text, ids);
     const anonymiser = new Anonymiser(rules, ids);
     const sse = /^(?:data|event):/m.test(text);
     let output = "";
@@ -145,13 +141,7 @@ class Anonymiser {
                 break;
             case "string": {
                 const value = anonymiseString(this.rules, this.ids, node.value, key, inAccount);
-                if (value === node.value) break;
-                const json = JSON.stringify(value);
-                out.push({
-                    start: node.start,
-                    end: node.end,
-                    text: node.closed ? json : json.slice(0, -1),
-                });
+                if (value !== node.value) out.push(stringReplacement(node, value));
                 break;
             }
         }
@@ -175,18 +165,85 @@ function anonymiseString(
 }
 
 /**
- * Anonymises each base64 protobuf message of a WebChannel stream, recomputing the batches' length
- * prefixes. Its fields are classified like JSON values, their key being their path of field
- * numbers from the message root (`2.7.1.4.4.2.1`). Other strings are the channel's own (`noop`):
- * kept, unless they look like a token or are cut by the end of the stream.
+ * Anonymises the lines of a chunked JSON stream (Gemini), recomputing the chunks' lengths. The tag
+ * of each envelope (`wrb.fr`, `di`…) and its numbers are kept, its other strings masked, but the
+ * JSPB message of a `wrb.fr` envelope, whose values are classified by their path of array indices
+ * and object keys from the message root (`4.0.1.0`), as JSON values by their key: the nearest
+ * path listed in the rules, else the path itself.
  */
-function anonymiseWebChannel(rules: FixtureRules, text: string, ids: ZeroedIds): string {
-    return rewriteWebChannel(text, (value, closed) => {
-        const bytes = fromBase64(value);
-        if (bytes !== null) return toBase64(anonymiseMessage(rules, ids, bytes, "", false));
-        if (looksLikeToken(value)) return "REDACTED";
-        return closed ? value : maskText(value);
+function anonymiseChunkedJson(rules: FixtureRules, text: string, ids: ZeroedIds): string {
+    return rewriteChunkedJson(text, (line) => {
+        const root = parseJsonTree(line);
+        if (root?.kind !== "array") return maskText(line);
+        const replacements: Replacement[] = [];
+        for (const envelope of root.items) {
+            if (envelope.kind !== "array") continue;
+            const [tag] = envelope.items;
+            const message = tag?.kind === "string" && tag.value === "wrb.fr";
+            envelope.items.forEach((item, i) => {
+                if (item.kind !== "string" || i === 0 || item.value === "") return;
+                const value =
+                    message && i === 2
+                        ? anonymiseJspb(rules, ids, item.value)
+                        : looksLikeToken(item.value)
+                          ? "REDACTED"
+                          : maskText(item.value);
+                replacements.push(stringReplacement(item, value));
+            });
+        }
+        return applyByLine([line], replacements)[0]!;
     });
+}
+
+/** A JSPB message, as JSON text, anonymised value by value. */
+function anonymiseJspb(rules: FixtureRules, ids: ZeroedIds, json: string): string {
+    const root = parseJsonTree(json);
+    if (root === null) return maskText(json);
+    const listed = (key: string) =>
+        rules.structural.has(key) ||
+        rules.ids.has(key) ||
+        rules.tokens.has(key) ||
+        rules.account.has(key);
+    const replacements: Replacement[] = [];
+    const visit = (node: JsonNode, path: string[]): void => {
+        const prefixes = path.map((_, i) => path.slice(0, i + 1).join("."));
+        const key = prefixes.findLast(listed) ?? path.join(".");
+        const account = prefixes.some((prefix) => rules.account.has(prefix));
+        switch (node.kind) {
+            case "object":
+                for (const entry of node.entries) visit(entry.value, [...path, entry.key]);
+                break;
+            case "array":
+                node.items.forEach((item, i) => visit(item, [...path, `${i}`]));
+                break;
+            case "number":
+                if (account) replacements.push({ start: node.start, end: node.end, text: "0" });
+                break;
+            case "string": {
+                const value = anonymiseString(rules, ids, node.value, key, account);
+                if (value !== node.value) replacements.push(stringReplacement(node, value));
+                break;
+            }
+        }
+    };
+    visit(root, []);
+    return applyByLine([json], replacements)[0]!;
+}
+
+/** Replaces a string node with `value`, leaving it unterminated if it was. */
+function stringReplacement(node: StringNode, value: string): Replacement {
+    const json = JSON.stringify(value);
+    return { start: node.start, end: node.end, text: node.closed ? json : json.slice(0, -1) };
+}
+
+/**
+ * Anonymises each protobuf message of a Connect stream, classified by their path of field
+ * numbers from the message root (`2.7.1`); the trailer, the server's JSON metadata, is kept.
+ */
+function anonymiseConnect(rules: FixtureRules, text: string, ids: ZeroedIds): string {
+    return rewriteConnect(text, (payload, trailer) =>
+        trailer ? payload : anonymiseMessage(rules, ids, payload, "", false),
+    );
 }
 
 const utf8 = new TextEncoder();

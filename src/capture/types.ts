@@ -27,8 +27,17 @@ export type ParseOutcome =
 
 /** Parses one response stream. Methods may throw: the interceptor reports it as a failure. */
 export interface StreamParser {
-    /** Feeds decoded response text, in arbitrary chunks. */
+    /**
+     * Feeds decoded response text, in arbitrary chunks: for a `binary` endpoint, the bytes as a
+     * binary string, one character per byte.
+     */
     push(text: string): void;
+    /**
+     * Replies the stream showed complete since the last call, each returned once: for streams
+     * that outlive their reply (claude.ai keeps its stream open for the next turn). `finish` then
+     * returns only what was not taken. Called after each `push` when defined.
+     */
+    take?(): ParsedReply[];
     /**
      * Called once the stream ended or was interrupted (the page may abort its own request once
      * it has the whole reply). Return a reply if the stream showed it was complete, or a
@@ -48,6 +57,8 @@ export interface ReplyEndpoint {
     host?: string;
     /** Matches the URL path. */
     path: RegExp;
+    /** The body is binary (protobuf…): its parser is fed bytes, not UTF-8 text. */
+    binary?: boolean;
     createParser(request: CapturedRequest): StreamParser;
 }
 

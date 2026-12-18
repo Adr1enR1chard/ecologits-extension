@@ -1,95 +1,78 @@
 import { defineFixtures, removeAll } from "../provider-fixtures";
 
-/** The event of an update, and the turn it carries. */
-const EVENT = "2.7.1";
-const TURN = `${EVENT}.4.4`;
-
 /**
- * Gemini: the WebChannel back channel of `…/processSession`, length-prefixed batches of base64
- * protobuf messages, anonymised field by field. The paths below start at the update
- * `{ 2: { 7: { 1: event } } }`, whose turn is `event.4.4` (see `src/providers/gemini/capture.ts`).
+ * Gemini: the chunked JSON of `…/StreamGenerate`, whose `wrb.fr` envelopes carry the turn as a
+ * JSPB message, anonymised value by value. The paths below are array indices and object keys
+ * from the turn's root (see `src/providers/gemini/capture.ts`); a listed path covers everything
+ * below it.
+ *
+ * Each recording had its response id (`r_<hex>` in the stream, `<hex>` in the page) replaced by
+ * hand with one UUID in both files before anonymising, so that the snapshot keeps the stream's
+ * message id: the anonymiser only maps UUIDs in a page.
  */
 export default defineFixtures({
     endpoints: {
-        session:
-            "https://geminiweb-pa.clients6.google.com/v1/processSession?VER=8&RID=rpc&TYPE=xmlhttp",
+        stream: "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?bl=boq_gemini-web-uiserver_20261217.12_p0&f.sid=0&hl=en&_reqid=0&rt=c",
     },
     cases: [
-        // Reply (`3.5 Flash-Lite`): keep-alives, the conversation and response ids, three
-        // updates of the turn repeating its whole text, the last one final, then the title.
+        // Reply (`4 Hydrogen`): the ids and a token, updates repeating the whole text so far,
+        // the last one final, then the title and more tokens.
         {
-            file: "normal-reply.sse",
-            endpoint: "session",
+            file: "normal-reply.txt",
+            endpoint: "stream",
             end: "done",
             outcome: "reply",
             howToRecord: "send a short message and wait for the whole reply",
         },
-        // A reply over several updates (`3.5 Flash-Lite`), each repeating the whole text so far,
-        // the last of six final, then the title.
+        // The second turn of the conversation of `normal-reply.txt`: the same conversation id, a
+        // new response id.
         {
-            file: "long-reply.sse",
-            endpoint: "session",
+            file: "second-turn.txt",
+            endpoint: "stream",
             end: "done",
             outcome: "reply",
-            howToRecord: "ask for a word repeated on ten lines and wait for the whole reply",
+            howToRecord: "send a second message in the same conversation and wait for the reply",
         },
-        // A reasoning model (`3.8 Raisonnement`): no thoughts nor summaries, only the updates of
-        // the text, each turn offering the "Answer now" action (`45.2`), the last one final.
+        // Stopped by the user mid-reply: the page stops it with a separate `batchexecute`
+        // request, and the stream still ends with a final update holding the text so far.
         {
-            file: "thinking.sse",
-            endpoint: "session",
+            file: "stopped.txt",
+            endpoint: "stream",
             end: "done",
             outcome: "reply",
-            howToRecord:
-                "pick a reasoning model (Thinking), ask a question that needs thought and wait for the whole reply",
-            check: (outcome) =>
-                outcome.kind === "reply" && outcome.reply.hiddenReasoning
-                    ? undefined
-                    : "no hidden reasoning: pick a reasoning model",
-        },
-        // Stopped by the user after a web search and several updates of the text: no final update
-        // follows, only the updates of the stopped turn and its title.
-        {
-            file: "aborted.sse",
-            endpoint: "session",
-            end: "aborted",
-            outcome: "partial",
-            howToRecord: "ask a long question and press Stop mid-reply",
+            howToRecord: "ask for a long story and press Stop mid-reply",
         },
     ],
     snapshots: [
-        // Signed out: one finished `.conversation-container`, its `<message-actions>` in the
-        // response footer. Its id, the real response id, was replaced by hand with the message id
-        // of `normal-reply.sse` before sanitising, which leaves non-UUID ids as they are.
+        // Signed out: the turn of `stopped.txt`, without action bar, the stop notice in the
+        // response footer.
+        {
+            file: "stopped.html",
+            markup: 0,
+            breakAnchor: removeAll("response-info-line"),
+        },
+        // Signed out: the finished turn of `normal-reply.txt`, its `<message-actions>` in the
+        // response container footer.
         {
             file: "normal-reply.html",
             markup: 1,
             breakAnchor: removeAll("message-actions"),
         },
-        // Signed out: the turn of `aborted.sse`, stopped, without action bar, the stop notice in
-        // the response footer. Its id was replaced by hand as for `normal-reply.html`.
-        {
-            file: "aborted.html",
-            markup: 0,
-            breakAnchor: removeAll("response-info-line"),
-        },
     ],
     rules: {
-        // The model's label; the final flag and other numbers are kept anyway.
-        structural: new Set([`${TURN}.43`]),
+        // The model's label and the model's id in the model picker.
+        structural: new Set(["42", "39"]),
         ids: new Set([
-            // The update's response id (r_…, a UUID before there is one).
-            `${EVENT}.2.1`,
-            // Conversation (c_…) and response ids, again the response id.
-            `${TURN}.2.1`,
-            `${TURN}.2.2`,
-            `${TURN}.18`,
-            // Candidate (rc_…), and an id of the turn.
-            `${TURN}.5.1`,
-            `${TURN}.40`,
+            // Conversation (c_…) and response (r_…) ids.
+            "1",
+            // In the trailing object: the response id again, the conversation id.
+            "2.18",
+            "2.46",
+            // The candidate (rc_…).
+            "4.0.0",
         ]),
-        tokens: new Set([`${TURN}.21.1`, `${TURN}.26`]),
-        // The location the reply was given for: place, description, map link.
-        account: new Set([`${TURN}.6`]),
+        tokens: new Set(["2.21", "2.26"]),
+        // The location the reply was given for (place, description, map link), the country.
+        account: new Set(["5", "8"]),
     },
 });

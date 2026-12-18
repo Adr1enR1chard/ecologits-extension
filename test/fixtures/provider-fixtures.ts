@@ -23,6 +23,11 @@ export interface RecordedCase<Endpoint extends string = string> {
     end: "done" | "aborted";
     /** What the parser makes of it: a complete reply, a partial one, or a skip. */
     outcome: "reply" | "partial" | "skip";
+    /**
+     * The stream itself says the reply was stopped (claude.ai's timeline): the reply is partial
+     * however the stream ended, not only when the page aborted it.
+     */
+    stopInStream?: boolean;
     /** What to do in the web app to record it again; none for a stream written by hand. */
     howToRecord?: string;
     /** What is wrong with the recorded stream for this case, if anything. */
