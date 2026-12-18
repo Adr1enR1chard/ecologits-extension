@@ -11,7 +11,7 @@ export default tseslint.config(
             "**/coverage/**",
             "**/node_modules/**",
             "site/**",
-            ".recorder-profile/**",
+            ".recorder-extension/**",
             "recordings/**",
         ],
     },

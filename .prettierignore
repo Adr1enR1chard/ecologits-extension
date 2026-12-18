@@ -3,7 +3,7 @@
 coverage/
 node_modules/
 pnpm-lock.yaml
-.recorder-profile/
+.recorder-extension/
 recordings/
 
 # The site is hand-written and outside the extension's tooling.
