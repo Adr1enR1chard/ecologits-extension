@@ -1,6 +1,6 @@
 import { gunzipSync } from "node:zlib";
 import { SseDecoder } from "../../src/capture/decoders/sse";
-import { WebChannelDecoder } from "../../src/capture/decoders/webchannel";
+import { WebChannelDecoder } from "./webchannel";
 import { asMessage, asString, decodeMessage, type ProtoField } from "../fixtures/protobuf-tree";
 
 /**
