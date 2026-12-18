@@ -22,7 +22,15 @@ test when the code no longer handles it. Each parser's rules are tested on synth
 
 ## Recording a fixture
 
-Fixtures are recorded by hand. Run `pnpm dev`, open the provider and its DevTools console (top
+To find which request streams the replies, or why a provider stopped capturing them, run
+`pnpm provider:record <provider>` first (see `docs/adding-a-provider.md`): it sends canary
+prompts in a browser profile you sign in to by hand, finds the response and the field carrying
+the canary and the DOM elements rendering it, and writes the raw streams and DOM snapshots to
+`recordings/<provider>/<timestamp>/` (git-ignored), with a `report.md` comparing them with
+`capture.ts` and `page.ts`. Its raw streams are the bytes received, not yet anonymised: copy one
+to `<provider>/<file>` and anonymise it as below.
+
+Fixtures are otherwise recorded by hand. Run `pnpm dev`, open the provider and its DevTools console (top
 frame), and do what the case's `howToRecord` says (send a message, press Stop, turn on
 thinking…): the interceptor logs `[ecologits] stream recorded …` and keeps the last 5
 raw streams in `__ecologitsStreams`, exactly as the extension received them, including client-side

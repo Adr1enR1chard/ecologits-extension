@@ -31,10 +31,45 @@ each, the DOM snapshots, and the keys the anonymiser keeps, maps or redacts.
 The `id` is stored with every result and adapter status: never rename it. The order of
 `PROVIDERS` (`src/providers/registry.ts`) is the display order.
 
+## Finding the endpoint and the DOM anchors
+
+`pnpm provider:record <id|url>` (`scripts/recorder/`) records how a web app streams its replies
+and renders them, for a new provider or one whose site changed:
+
+```sh
+pnpm provider:record claude              # or gemini, chatgpt, or the URL of a new provider
+```
+
+It opens Chromium with a persistent profile in `.recorder-profile/<id>/` (git-ignored). Sign in
+by hand in that window the first time (the script never handles credentials), dismiss any
+dialog, then press Enter in the terminal; `--yes` skips that wait once the profile is signed
+in. Some sign-in pages refuse an automated browser: `--channel chrome` uses the Chrome installed
+on the machine instead. It then records every request of the page over the DevTools protocol
+(fetch, XHR and EventSource bodies as they stream, WebSocket frames; not those of workers) and
+sends prompts asking the model to write a canary, `ECOLOGITS-<random>`, which the prompt never
+holds whole: a normal reply, a second turn in the same conversation, and a reply stopped midway
+(`--scenarios` picks some).
+
+The endpoint locator decodes each response as Connect envelopes, a WebChannel back channel,
+SSE, JSON, NDJSON (`batchexecute` chunks included), protobuf, base64 or raw text, with JSON and
+base64 strings decoded further, and finds the one that carried the canary first: its method,
+host, path (generalised across scenarios), transport, format, the path of the field holding
+the canary (concatenated across messages for a delta stream), and how it ended (`load`,
+`abort`, never closed). The DOM locator finds the element rendering the canary, its ancestors
+with an attribute the stream also holds (the message id, and the stream field holding it), the
+action bar that appears once the reply is complete, and the attributes that change then.
+
+Everything goes to `recordings/<id>/<timestamp>/` (git-ignored: it holds conversations): raw
+streams, a DOM snapshot and screenshot per scenario, and `report.md`, which compares what it
+found with `capture.ts` (does an endpoint match, and what its parser makes of the recorded
+stream) and with each markup of `page.ts` (does it find the reply, does its anchor match one
+element). Anonymise a stream with `pnpm fixtures:anonymise` before making it a fixture.
+
 ## Supporting it
 
 1. Write `src/providers/<id>/meta.ts` with `status: "beta"` and add it to `PROVIDERS`.
-2. Declare the reply endpoint in `capture.ts` (copy `claude/`): endpoints only declare a method
+2. Run `pnpm provider:record <url>` to find the reply endpoint and the DOM anchors. Declare the
+   reply endpoint in `capture.ts` (copy `claude/`): endpoints only declare a method
    (`POST` by default) and a path, hosts are checked by the interceptor; an endpoint on an API
    host that is not among the provider's hosts declares it in `host` (see `gemini/`). The development build
    only records the streams of a declared endpoint.
