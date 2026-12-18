@@ -121,3 +121,18 @@ export function fromBase64(text: string): Uint8Array | null {
 export function toBase64(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString("base64");
 }
+
+/**
+ * The strings a message holds, depth first. A value that reads both as a sub-message and as UTF-8
+ * (`xxxx` does) is written both ways; bytes that read as neither are written in base64.
+ */
+export function messageStrings(message: Uint8Array): string[] {
+    return (decodeMessage(message) ?? []).flatMap(({ wire, value }) => {
+        if (wire !== 2) return [];
+        const string = asString(value);
+        const nested = asMessage(value) === null ? [] : messageStrings(value);
+        return string === null && nested.length === 0
+            ? [toBase64(value)]
+            : [string ?? "", ...nested];
+    });
+}

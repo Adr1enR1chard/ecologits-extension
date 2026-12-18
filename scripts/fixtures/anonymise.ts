@@ -10,6 +10,7 @@ import {
     fromBase64,
     toBase64,
 } from "./protobuf-tree";
+import { isConnect, rewriteConnect } from "./connect";
 import type { FixtureRules } from "./rules";
 import { isWebChannel, rewriteWebChannel } from "./webchannel";
 
@@ -19,11 +20,13 @@ import { isWebChannel, rewriteWebChannel } from "./webchannel";
  * references between events still hold), tokens and account details become `REDACTED`, and
  * every other string is masked. Only values and the UUIDs of keys are rewritten: event lines,
  * line endings, padding and key order are kept. A WebChannel stream (Gemini) has its base64
- * protobuf messages anonymised field by field instead (`anonymiseWebChannel`). Pass the `ids` of
+ * protobuf messages anonymised field by field instead (`anonymiseWebChannel`), and so has a
+ * Connect stream (Claude, a binary string) its messages (`anonymiseConnect`). Pass the `ids` of
  * the case's DOM snapshot (`sanitiseSnapshot`) to map the ids of both alike.
  */
 export function anonymiseStream(rules: FixtureRules, text: string, ids = new ZeroedIds()): string {
     if (isWebChannel(text)) return anonymiseWebChannel(rules, text, ids);
+    if (isConnect(text)) return anonymiseConnect(rules, text, ids);
     const anonymiser = new Anonymiser(rules, ids);
     const sse = /^(?:data|event):/m.test(text);
     let output = "";
@@ -187,6 +190,16 @@ function anonymiseWebChannel(rules: FixtureRules, text: string, ids: ZeroedIds):
         if (looksLikeToken(value)) return "REDACTED";
         return closed ? value : maskText(value);
     });
+}
+
+/**
+ * Anonymises each protobuf message of a Connect stream, classified by field path as in a
+ * WebChannel stream; the trailer, the server's JSON metadata, is kept.
+ */
+function anonymiseConnect(rules: FixtureRules, text: string, ids: ZeroedIds): string {
+    return rewriteConnect(text, (payload, trailer) =>
+        trailer ? payload : anonymiseMessage(rules, ids, payload, "", false),
+    );
 }
 
 const utf8 = new TextEncoder();

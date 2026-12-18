@@ -1,3 +1,4 @@
+import { isConnect, readableConnect } from "./connect";
 import { isWebChannel, readableWebChannel } from "./webchannel";
 
 /** What personal data looks like in a fixture, and how text is masked to remove it. */
@@ -91,10 +92,12 @@ export interface PersonalDataMatch {
 
 /**
  * Everything in `text` that looks like personal data, in order of kind. The base64 messages of a
- * WebChannel stream are searched by the strings they hold.
+ * WebChannel stream, and the messages of a Connect stream (a binary string), are searched by the
+ * strings they hold.
  */
 export function findPersonalData(text: string): PersonalDataMatch[] {
     if (isWebChannel(text)) text = readableWebChannel(text);
+    else if (isConnect(text)) text = readableConnect(text);
     const found = (kind: PersonalDataKind, matches: Iterable<RegExpMatchArray>) =>
         [...matches].map((m) => ({ kind, match: m[0] }));
     return [

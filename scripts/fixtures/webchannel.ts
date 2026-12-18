@@ -1,4 +1,4 @@
-import { asMessage, asString, decodeMessage, fromBase64, toBase64 } from "./protobuf-tree";
+import { fromBase64, messageStrings } from "./protobuf-tree";
 
 /**
  * WebChannel back channels (Gemini): batches `<length>\n[[id,[payload…]],…]`, the length counting
@@ -60,24 +60,12 @@ function rewriteStrings(json: string, rewrite: (value: string, closed: boolean) 
 }
 
 /**
- * `text` with each base64 protobuf message replaced by the strings it holds, one per line, so
- * they can be searched for personal data. A value that reads both as a sub-message and as UTF-8
- * (`xxxx` does) is written both ways; bytes that read as neither are written in base64.
+ * `text` with each base64 protobuf message replaced by the strings it holds, one per line
+ * (`messageStrings`), so they can be searched for personal data.
  */
 export function readableWebChannel(text: string): string {
     return rewriteWebChannel(text, (value) => {
         const bytes = fromBase64(value);
-        return bytes === null ? value : leaves(bytes).join("\n");
-    });
-}
-
-function leaves(message: Uint8Array): string[] {
-    return (decodeMessage(message) ?? []).flatMap(({ wire, value }) => {
-        if (wire !== 2) return [];
-        const string = asString(value);
-        const nested = asMessage(value) === null ? [] : leaves(value);
-        return string === null && nested.length === 0
-            ? [toBase64(value)]
-            : [string ?? "", ...nested];
+        return bytes === null ? value : messageStrings(bytes).join("\n");
     });
 }
