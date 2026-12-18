@@ -6,7 +6,7 @@ import type {
     CapturedResponse,
     ImpactResult,
 } from "./messaging";
-import { MODEL_MAPPINGS } from "./providers/models";
+import { MODEL_MAPPINGS, type ModelMappings } from "./providers/models";
 import { clearUsageData, recordImpact } from "./storage";
 import { getAdapterStatuses, recordAdapterFailure, recordAdapterSuccess } from "./storage/health";
 
@@ -15,31 +15,65 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * What a captured reply comes to, before anything is stored:
+ * - `estimated`: EcoLogits computed its impacts;
+ * - `not-estimated`: EcoLogits returned no impacts, an adapter failure;
+ * - `crashed`: the computation threw, an adapter failure;
+ * - `no-models`: a beta provider without models yet, refused without failure.
+ */
+export type Evaluation =
+    | { kind: "estimated"; result: ImpactResult }
+    | { kind: "not-estimated"; result: ImpactResult; failure: string }
+    | { kind: "crashed"; error: unknown; failure: string }
+    | { kind: "no-models"; error: Error };
+
+/** Decides what a captured reply comes to. Pure: reads and writes no storage. */
+export function evaluateCapturedResponse(
+    captured: CapturedResponse,
+    now: number,
+    mappings: ModelMappings = MODEL_MAPPINGS,
+): Evaluation {
+    if (mappings[captured.provider] === undefined) {
+        return { kind: "no-models", error: new Error(`no models for ${captured.provider} yet`) };
+    }
+    let result: ImpactResult;
+    try {
+        result = computeImpact(captured, now, mappings);
+    } catch (error) {
+        return { kind: "crashed", error, failure: errorMessage(error) };
+    }
+    if (result.impacts === null) {
+        const codes = result.errors.map((e) => e.code).join(", ");
+        return { kind: "not-estimated", result, failure: codes || "no impacts computed" };
+    }
+    return { kind: "estimated", result };
+}
+
+/**
  * Computes, persists and returns the impacts of a captured reply. Replies EcoLogits cannot
- * compute are reported as adapter failures, so the popup never shows a silent success. A beta
- * provider without models yet has nothing to compute: its replies are refused, without failure.
+ * compute are reported as adapter failures, so the popup never shows a silent success.
  */
 export async function processCapturedResponse(
     captured: CapturedResponse,
     now: number = Date.now(),
 ): Promise<ImpactResult> {
-    if (MODEL_MAPPINGS[captured.provider] === undefined) {
-        throw new Error(`no models for ${captured.provider} yet`);
+    const evaluation = evaluateCapturedResponse(captured, now);
+    switch (evaluation.kind) {
+        case "no-models":
+            throw evaluation.error;
+        case "crashed":
+            await recordAdapterFailure(captured.provider, evaluation.failure, now);
+            throw evaluation.error;
+        case "not-estimated":
+            await recordAdapterFailure(captured.provider, evaluation.failure, now);
+            return evaluation.result;
+        case "estimated":
+            await Promise.all([
+                recordImpact(evaluation.result),
+                recordAdapterSuccess(captured.provider, now),
+            ]);
+            return evaluation.result;
     }
-    let result: ImpactResult;
-    try {
-        result = computeImpact(captured, now);
-    } catch (error) {
-        await recordAdapterFailure(captured.provider, errorMessage(error), now);
-        throw error;
-    }
-    if (result.impacts === null) {
-        const codes = result.errors.map((e) => e.code).join(", ");
-        await recordAdapterFailure(captured.provider, codes || "no impacts computed", now);
-    } else {
-        await Promise.all([recordImpact(result), recordAdapterSuccess(captured.provider, now)]);
-    }
-    return result;
 }
 
 export function handleBackgroundMessage<T extends BackgroundMessage>(
