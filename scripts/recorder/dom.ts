@@ -1,8 +1,8 @@
 /**
- * Functions run in the page by `page.evaluate`: they are serialised, so each holds all it uses.
- * The DOM locator finds the element rendering the canary, its nearest ancestor with an
- * attribute that the stream also holds (the message id), the action bar that appears once the
- * reply is complete, and the attributes that change then.
+ * Functions the recorder extension's agent runs in the page. The DOM locator finds the element
+ * rendering the canary and its ancestors, the action bar that appears once the reply is
+ * complete, and the attributes that change then. Which ancestor carries the message id is found
+ * afterwards, against the stream (`matchMessages`).
  */
 
 /** An element, with a selector suggested from its stable parts. */
@@ -28,16 +28,20 @@ export interface AttributeChange {
     after: string | null;
 }
 
-export interface DomLocation {
+/** What the page shows of a scenario's reply. */
+export interface PageLocation {
     /** The innermost element whose text holds the canary. */
     canary: ElementInfo | null;
     /** From the canary's element up to `<body>`. */
     ancestors: ElementInfo[];
-    /** Ancestors with an attribute the stream holds, nearest first. */
-    messages: MessageElement[];
     actionBar: ElementInfo | null;
     /** Attributes that changed in the reply's turn between the canary's rendering and the end. */
     changes: AttributeChange[];
+}
+
+export interface DomLocation extends PageLocation {
+    /** Ancestors with an attribute the stream holds, nearest first. */
+    messages: MessageElement[];
 }
 
 type Seen = WeakMap<Element, { attributes: Record<string, string>; visible: boolean }>;
@@ -99,14 +103,11 @@ export function canaryRendered(canary: string): boolean {
 export function locateDom({
     canary,
     token,
-    ids,
 }: {
     canary: string;
     /** The canary's random part, which the prompt holds too. */
     token: string;
-    /** Id-like values of the stream, with where each sits. */
-    ids: [string, string][];
-}): DomLocation {
+}): PageLocation {
     const { sent, rendered } = (window as RecorderWindow).__recorderSeen ?? {};
     const visible = (element: Element) => element.getClientRects().length > 0;
 
@@ -123,8 +124,7 @@ export function locateDom({
     const info = (element: Element): ElementInfo => {
         const attributes: Record<string, string> = {};
         for (const { name, value } of element.attributes) {
-            if (name !== "style")
-                attributes[name] = value.length > 120 ? `${value.slice(0, 117)}…` : value;
+            if (name !== "style") attributes[name] = value;
         }
         return { selector: selectorOf(element), attributes };
     };
@@ -137,8 +137,7 @@ export function locateDom({
             ![...element.children].some((child) => child.textContent?.includes(canary)),
     );
     const holder = holders.find(visible) ?? holders[0] ?? null;
-    if (holder === null)
-        return { canary: null, ancestors: [], messages: [], actionBar: null, changes: [] };
+    if (holder === null) return { canary: null, ancestors: [], actionBar: null, changes: [] };
 
     const chain: Element[] = [];
     for (
@@ -149,46 +148,12 @@ export function locateDom({
         chain.push(element);
     }
 
-    // The nearest ancestor with an attribute value the stream holds, as is or within an id.
-    const matchId = (value: string): [string, string] | null => {
-        if (value.length < 6 || /\s/.test(value)) return null;
-        for (const [id, path] of ids) {
-            if (
-                id === value ||
-                id.replace(/^[a-z]{1,3}_/, "") === value ||
-                (value.length >= 8 && id.includes(value)) ||
-                (id.length >= 8 && value.includes(id))
-            ) {
-                return [id, path];
-            }
-        }
-        return null;
-    };
-    const messages: MessageElement[] = [];
-    for (const [depth, element] of chain.entries()) {
-        for (const { name, value } of element.attributes) {
-            if (name === "class" || name === "style") continue;
-            const match = matchId(value);
-            if (match) {
-                messages.push({
-                    ...info(element),
-                    depth,
-                    attribute: name,
-                    value,
-                    streamValue: match[0],
-                    streamPath: match[1],
-                });
-                break;
-            }
-        }
-    }
-
     // The action bar: the outermost element holding buttons that appeared, or showed, since the
     // canary was rendered (else since the prompt was sent: a reply rendered at once), searched
-    // in the reply's element, then in each ancestor.
+    // in the canary's element, then in each ancestor.
     const buttons = (element: Element) =>
         element.querySelectorAll("button, [role='button']").length;
-    const start = messages[0] ? chain[messages[0].depth]! : chain[0]!;
+    const start = chain[0]!;
     let actionBar: Element | null = null;
     let turn = start;
     for (const seen of [rendered, sent]) {
@@ -241,24 +206,7 @@ export function locateDom({
     return {
         canary: info(holder),
         ancestors: chain.map(info),
-        messages,
         actionBar: actionBar && info(actionBar),
         changes,
     };
-}
-
-/** The id of the last element matching a `page.ts` markup's reply selector. */
-export function lastReplyId({ reply, idAttribute }: { reply: string; idAttribute: string }): {
-    replies: number;
-    lastId: string | null;
-} {
-    const replies = document.querySelectorAll(reply);
-    return {
-        replies: replies.length,
-        lastId: replies[replies.length - 1]?.getAttribute(idAttribute) ?? null,
-    };
-}
-
-export function countMatches(selector: string): number {
-    return document.querySelectorAll(selector).length;
 }

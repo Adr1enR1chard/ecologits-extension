@@ -173,7 +173,10 @@ function endpointSection(recording: Recording): string[] {
 function attributes(record: Record<string, string>): string {
     return Object.entries(record)
         .filter(([name]) => name !== "class")
-        .map(([name, value]) => `${name}="${value}"`)
+        .map(
+            ([name, value]) =>
+                `${name}="${value.length > 120 ? `${value.slice(0, 117)}…` : value}"`,
+        )
         .join(" ");
 }
 
@@ -258,7 +261,7 @@ export function renderReport(recording: Recording): string {
     const lines = [
         `# ${recording.provider}: recording of ${recording.date.toISOString()}`,
         "",
-        `Recorded by \`pnpm provider:record\` on ${recording.url}. Each scenario asks for a canary.`,
+        `Recorded by the recorder extension on ${recording.url}, analysed by \`pnpm provider:record\`. Each scenario asks for a canary.`,
         "",
         "| Scenario | Canary | Rendered | Complete | Notes |",
         "| --- | --- | --- | --- | --- |",
@@ -278,7 +281,7 @@ export function renderReport(recording: Recording): string {
         "- `network.json`: every request recorded, with its stream file.",
         "- `streams/`: response bodies as received (`.body`), request bodies (`.request`), " +
             "WebSocket frames (`.frames.jsonl`).",
-        "- `snapshots/`: the page after each scenario.",
+        "- `snapshots/`: the page after each scenario, and a screenshot when the browser allowed it.",
         "- `scenarios.json`: the scenarios' results, DOM locations included.",
         "",
         "They hold the conversations: never commit them. Anonymise a stream with " +

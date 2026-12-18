@@ -1,5 +1,6 @@
 import type { ProviderCapture, StreamEnd } from "../../src/capture/types";
 import type { ReplyMarkup } from "../../src/providers/types";
+import type { ElementInfo, MessageElement } from "./dom";
 import { locateCanary, type Location } from "./locate";
 import { bodiesOf, type End, type Exchange } from "./network";
 
@@ -9,12 +10,17 @@ export interface Carrier {
     location: Location;
     /** When the chunk completing the canary arrived. */
     canaryAt: number;
-    /** How it had ended shortly after the reply was complete. */
+    /** How it had ended when the scenario ended, shortly after the reply was complete. */
     endAtReply: End;
 }
 
 /** The responses carrying the canary, the one that carried it first first. */
-export function findCarriers(exchanges: Iterable<Exchange>, canary: string): Carrier[] {
+export function findCarriers(
+    exchanges: Iterable<Exchange>,
+    canary: string,
+    /** When the scenario ended. */
+    settledAt: number,
+): Carrier[] {
     const carriers: Carrier[] = [];
     for (const exchange of exchanges) {
         if (exchange.chunks.length === 0) continue;
@@ -32,7 +38,8 @@ export function findCarriers(exchanges: Iterable<Exchange>, canary: string): Car
             exchange,
             location,
             canaryAt: exchange.chunks[low - 1]!.at,
-            endAtReply: exchange.end,
+            endAtReply:
+                exchange.endedAt !== null && exchange.endedAt <= settledAt ? exchange.end : "open",
         });
     }
     return carriers.sort((a, b) => a.canaryAt - b.canaryAt);
@@ -105,6 +112,50 @@ export function checkCapture(
     return { endpoint: index, problems, parser };
 }
 
+/**
+ * The ancestors of the canary's element with an attribute value the stream holds, as is or
+ * within an id: the message element, nearest first.
+ */
+export function matchMessages(
+    ancestors: readonly ElementInfo[],
+    /** Id-like values of the stream, with where each sits. */
+    ids: ReadonlyMap<string, string>,
+): MessageElement[] {
+    const matchId = (value: string): [string, string] | null => {
+        if (value.length < 6 || /\s/.test(value)) return null;
+        for (const [id, path] of ids) {
+            if (
+                id === value ||
+                id.replace(/^[a-z]{1,3}_/, "") === value ||
+                (value.length >= 8 && id.includes(value)) ||
+                (id.length >= 8 && value.includes(id))
+            ) {
+                return [id, path];
+            }
+        }
+        return null;
+    };
+    const messages: MessageElement[] = [];
+    for (const [depth, element] of ancestors.entries()) {
+        for (const [name, value] of Object.entries(element.attributes)) {
+            if (name === "class" || name === "style") continue;
+            const match = matchId(value);
+            if (match) {
+                messages.push({
+                    ...element,
+                    depth,
+                    attribute: name,
+                    value,
+                    streamValue: match[0],
+                    streamPath: match[1],
+                });
+                break;
+            }
+        }
+    }
+    return messages;
+}
+
 /** `CSS.escape`, for the ids `page.ts` anchors are built with. */
 export function cssEscape(value: string): string {
     return value.replace(/[^\w-]/g, (c) => `\\${c}`).replace(/^\d/, (d) => `\\3${d} `);
@@ -118,7 +169,16 @@ export interface MarkupCheck {
     anchors: number | null;
 }
 
-/** The anchor selector of a markup for a reply id. */
-export function anchorSelector(markup: ReplyMarkup, id: string | null): string | null {
-    return id === null ? null : markup.anchor(cssEscape(id)).selector;
+/** How a `page.ts` markup reads the page as it was at the end of a scenario. */
+export function checkMarkup(markup: ReplyMarkup, index: number, page: ParentNode): MarkupCheck {
+    const replies = page.querySelectorAll(markup.reply);
+    const lastId = replies[replies.length - 1]?.getAttribute(markup.idAttribute) ?? null;
+    const anchor = lastId === null ? null : markup.anchor(cssEscape(lastId)).selector;
+    return {
+        index,
+        replies: replies.length,
+        lastId,
+        anchor,
+        anchors: anchor === null ? null : page.querySelectorAll(anchor).length,
+    };
 }
