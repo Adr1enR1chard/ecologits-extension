@@ -43,8 +43,11 @@ pnpm provider:record claude              # or gemini, chatgpt, or the URL of a n
 It opens Chromium with a persistent profile in `.recorder-profile/<id>/` (git-ignored). Sign in
 by hand in that window the first time (the script never handles credentials), dismiss any
 dialog, then press Enter in the terminal; `--yes` skips that wait once the profile is signed
-in. Some sign-in pages refuse an automated browser: `--channel chrome` uses the Chrome installed
-on the machine instead. It then records every request of the page over the DevTools protocol
+in. Some sites refuse a browser driven by a script, and the recorder does not try to hide that it
+is one: Google sign-in says the browser may not be secure (sign in by email where the site
+allows it), and claude.ai's bot check loops on "verifying you are human", with Chromium as with
+`--channel chrome` (the Chrome installed on the machine). For such a site, capture the stream in
+your own browser instead (`test/fixtures/README.md`). It then records every request of the page over the DevTools protocol
 (fetch, XHR and EventSource bodies as they stream, WebSocket frames; not those of workers) and
 sends prompts asking the model to write a canary, `ECOLOGITS-<random>`, which the prompt never
 holds whole: a normal reply, a second turn in the same conversation, and a reply stopped midway
