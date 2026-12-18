@@ -96,8 +96,28 @@ export function promptUnsent(token: string): boolean {
 }
 
 /** Whether the canary is rendered, outside the prompt box. */
+/**
+ * Where the canary is not the reply: the prompt box, and the navigation, where the
+ * conversation's title may hold it (a sidebar comes before the transcript in the page).
+ */
+const NOT_REPLY =
+    "[contenteditable], textarea, script, style, template, nav, aside, [role='navigation']";
+
+/** The innermost elements whose text holds the canary, outside `NOT_REPLY`. */
+function canaryHolders(canary: string): Element[] {
+    return [...document.body.querySelectorAll("*")].filter(
+        (element) =>
+            element.textContent?.includes(canary) &&
+            !element.closest(NOT_REPLY) &&
+            ![...element.children].some((child) => child.textContent?.includes(canary)),
+    );
+}
+
+/** Whether the canary is rendered, outside the prompt box and the navigation. */
 export function canaryRendered(canary: string): boolean {
-    return (document.body?.innerText ?? "").includes(canary);
+    // `innerText` first: cheap, and only what is rendered.
+    if (!(document.body?.innerText ?? "").includes(canary)) return false;
+    return canaryHolders(canary).some((element) => element.getClientRects().length > 0);
 }
 
 export function locateDom({
@@ -130,12 +150,7 @@ export function locateDom({
     };
 
     // The innermost visible element holding the canary, outside editable areas.
-    const holders = [...document.body.querySelectorAll("*")].filter(
-        (element) =>
-            element.textContent?.includes(canary) &&
-            !element.closest("[contenteditable], textarea, script, style, template") &&
-            ![...element.children].some((child) => child.textContent?.includes(canary)),
-    );
+    const holders = canaryHolders(canary);
     const holder = holders.find(visible) ?? holders[0] ?? null;
     if (holder === null) return { canary: null, ancestors: [], actionBar: null, changes: [] };
 
