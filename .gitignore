@@ -13,3 +13,7 @@ coverage/
 test-results/
 playwright-report/
 .claude/worktrees/
+
+# pnpm provider:record: the recorder extension's build, and the recordings, which hold conversations.
+.recorder-extension/
+recordings/

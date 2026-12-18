@@ -5,7 +5,15 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
     {
-        ignores: ["**/.output/**", "**/.wxt/**", "**/coverage/**", "**/node_modules/**", "site/**"],
+        ignores: [
+            "**/.output/**",
+            "**/.wxt/**",
+            "**/coverage/**",
+            "**/node_modules/**",
+            "site/**",
+            ".recorder-extension/**",
+            "recordings/**",
+        ],
     },
     js.configs.recommended,
     ...tseslint.configs.recommended,

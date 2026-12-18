@@ -21,7 +21,9 @@
         "test:e2e": "wxt build --mode development && playwright test",
         "postinstall": "wxt prepare",
         "icons": "node scripts/icons.mjs",
-        "fixtures:anonymise": "tsx scripts/fixtures/anonymise-files.ts"
+        "fixtures:anonymise": "tsx scripts/fixtures/anonymise-files.ts",
+        "provider:analyse": "tsx scripts/recorder/analyse.ts",
+        "provider:recorder:build": "tsx scripts/recorder/extension/build.ts"
     },
     "dependencies": {
         "@ecologits/ecologits.js": "3.0.0",
@@ -36,6 +38,7 @@
         "@tailwindcss/vite": "^4.3.3",
         "@testing-library/preact": "^3.2.4",
         "@vitest/coverage-v8": "^5.0.4",
+        "esbuild": "^0.28.2",
         "eslint": "^9.39.5",
         "eslint-config-prettier": "^10.1.8",
         "globals": "^17.13.0",

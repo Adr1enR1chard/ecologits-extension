@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>EcoLogits recorder</title>
+        <style>
+            body {
+                font:
+                    13px system-ui,
+                    sans-serif;
+                margin: 16px;
+                color: #1f2328;
+            }
+            h1 {
+                font-size: 15px;
+                margin: 0 0 4px;
+            }
+            #target {
+                color: #57606a;
+                word-break: break-all;
+            }
+            fieldset {
+                border: 1px solid #d0d7de;
+                border-radius: 6px;
+                margin: 12px 0;
+            }
+            label {
+                display: block;
+                margin: 2px 0;
+            }
+            #log {
+                background: #f6f8fa;
+                border-radius: 6px;
+                height: 220px;
+                overflow: auto;
+                padding: 8px;
+                white-space: pre-wrap;
+                font:
+                    12px ui-monospace,
+                    monospace;
+            }
+            p {
+                color: #57606a;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>EcoLogits recorder</h1>
+        <div id="target"></div>
+        <p>
+            Sign in on the site first. The recorder reloads the tab, sends a prompt per scenario,
+            stops one reply midway, then downloads what it recorded. Keep the tab visible and do not
+            use it meanwhile.
+        </p>
+        <fieldset>
+            <legend>Scenarios</legend>
+            <div id="scenarios"></div>
+            <label
+                >Wait for each reply up to
+                <input id="timeout" type="number" value="120" min="10" style="width: 4em" />
+                s</label
+            >
+        </fieldset>
+        <button id="start">Record</button>
+        <pre id="log"></pre>
+        <script src="control.js"></script>
+    </body>
+</html>
