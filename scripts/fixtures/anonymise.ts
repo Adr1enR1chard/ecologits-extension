@@ -1,8 +1,10 @@
 import { NdjsonDecoder } from "../../src/capture/decoders/ndjson";
 import { SseDecoder } from "../../src/capture/decoders/sse";
-import { rewriteChunkedJson, isChunkedJson } from "./chunked-json";
+import { isChunkedJson, rewriteChunkedJson } from "./chunked-json";
 import { parseJsonTree, type JsonNode, type ObjectNode, type StringNode } from "./json-tree";
 import { looksLikeToken, maskAround, maskText, ZeroedIds } from "./personal-data";
+import { asMessage, asString, decodeMessage, encodeMessage } from "./protobuf-tree";
+import { isConnect, rewriteConnect } from "./connect";
 import type { FixtureRules } from "./rules";
 
 /**
@@ -11,11 +13,13 @@ import type { FixtureRules } from "./rules";
  * references between events still hold), tokens and account details become `REDACTED`, and
  * every other string is masked. Only values and the UUIDs of keys are rewritten: event lines,
  * line endings, padding and key order are kept. A chunked JSON stream (Gemini) has its JSPB
- * messages anonymised by path instead (`anonymiseChunkedJson`). Pass the `ids` of
+ * messages anonymised by path instead (`anonymiseChunkedJson`), and a Connect stream (Claude, a
+ * binary string) its protobuf messages field by field (`anonymiseConnect`). Pass the `ids` of
  * the case's DOM snapshot (`sanitiseSnapshot`) to map the ids of both alike.
  */
 export function anonymiseStream(rules: FixtureRules, text: string, ids = new ZeroedIds()): string {
     if (isChunkedJson(text)) return anonymiseChunkedJson(rules, text, ids);
+    if (isConnect(text)) return anonymiseConnect(rules, text, ids);
     const anonymiser = new Anonymiser(rules, ids);
     const sse = /^(?:data|event):/m.test(text);
     let output = "";
@@ -230,4 +234,72 @@ function anonymiseJspb(rules: FixtureRules, ids: ZeroedIds, json: string): strin
 function stringReplacement(node: StringNode, value: string): Replacement {
     const json = JSON.stringify(value);
     return { start: node.start, end: node.end, text: node.closed ? json : json.slice(0, -1) };
+}
+
+/**
+ * Anonymises each protobuf message of a Connect stream, classified by their path of field
+ * numbers from the message root (`2.7.1`); the trailer, the server's JSON metadata, is kept.
+ */
+function anonymiseConnect(rules: FixtureRules, text: string, ids: ZeroedIds): string {
+    return rewriteConnect(text, (payload, trailer) =>
+        trailer ? payload : anonymiseMessage(rules, ids, payload, "", false),
+    );
+}
+
+const utf8 = new TextEncoder();
+
+function anonymiseMessage(
+    rules: FixtureRules,
+    ids: ZeroedIds,
+    message: Uint8Array,
+    path: string,
+    account: boolean,
+): Uint8Array {
+    const fields = (decodeMessage(message) ?? []).map((field) => {
+        const fieldPath = path === "" ? `${field.number}` : `${path}.${field.number}`;
+        const inAccount = account || rules.account.has(fieldPath);
+        const { wire, value } = field;
+        if (wire !== 2) {
+            // Numbers are kept (flags, sequence numbers, scores), but for account details.
+            return inAccount
+                ? { ...field, value: new Uint8Array(wire === 0 ? 1 : value.length) }
+                : field;
+        }
+        if (rules.structural.has(fieldPath) && !inAccount) return field;
+        const named = rules.ids.has(fieldPath) || rules.tokens.has(fieldPath);
+        if (!named && asMessage(value) !== null && !isText(value)) {
+            return { ...field, value: anonymiseMessage(rules, ids, value, fieldPath, inAccount) };
+        }
+        const string = asString(value);
+        if (string === null) {
+            // Bytes: zeroed, keeping their length.
+            const redacted = inAccount || rules.tokens.has(fieldPath);
+            return {
+                ...field,
+                value: redacted ? utf8.encode("REDACTED") : new Uint8Array(value.length),
+            };
+        }
+        return {
+            ...field,
+            value: utf8.encode(anonymiseString(rules, ids, string, fieldPath, inAccount)),
+        };
+    });
+    return encodeMessage(fields);
+}
+
+/** Whether a character is a control character, but for tabs and line breaks. */
+const isControl = (char: string) => {
+    const code = char.charCodeAt(0);
+    return (code < 0x20 && !"\t\n\r".includes(char)) || code === 0x7f;
+};
+
+/**
+ * Whether a value that reads as a message is text all the same: printable, and holding no
+ * length-delimited field. Text cut short in an update (`Il n’existe pas une techno`) can read
+ * as fixed64 and varint fields, which would leave it unmasked.
+ */
+function isText(value: Uint8Array): boolean {
+    const string = asString(value);
+    if (string === null || [...string].some(isControl)) return false;
+    return (decodeMessage(value) ?? []).every((field) => field.wire !== 2);
 }

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseText } from "../../src/capture/adapter-contract";
 import type { ParseOutcome, StreamEnd } from "../../src/capture/types";
@@ -8,6 +7,7 @@ import chatgptFixtures from "../../test/fixtures/chatgpt/fixtures";
 import claudeFixtures from "../../test/fixtures/claude/fixtures";
 import geminiFixtures from "../../test/fixtures/gemini/fixtures";
 import { anonymiseStream } from "./anonymise";
+import { readStream } from "./connect";
 import { findPersonalData, maskText } from "./personal-data";
 
 const ID_A = "3f2b8c1e-9d4a-4e7b-8c2d-1a5f6e7d8c9b";
@@ -322,7 +322,7 @@ describe("anonymiseStream on the recorded fixtures", () => {
     it.each(recorded)(
         "$provider/$file: same parser outcome",
         ({ provider, file, rules, parser, request }) => {
-            const text = readFileSync(new URL(`${provider}/${file}`, FIXTURE_DIR), "utf8");
+            const text = readStream(new URL(`${provider}/${file}`, FIXTURE_DIR));
             const anonymised = anonymiseStream(rules, text);
             for (const end of ["done", "aborted", "failed"] as const satisfies StreamEnd[]) {
                 const parse = (t: string) => shape(parseText(parser, request, t, Infinity, end));

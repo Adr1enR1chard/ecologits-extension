@@ -1,7 +1,8 @@
 import type { ProviderPage } from "../types";
 
 /**
- * claude.ai: `[data-testid="assistant-message"]`, whose `data-turn-key` is the message uuid,
+ * claude.ai: `[data-testid="assistant-message"]`, whose `data-turn-key` is the uuid of the
+ * reply's prompt followed by `-hub-reply` (the message id `timeline.ts` returns),
  * holds a screen-reader heading, the reply content, then a wrapper of the action bar
  * (`[data-testid="message-actions"]`, rendered once the reply is complete). The badge goes
  * before that wrapper.

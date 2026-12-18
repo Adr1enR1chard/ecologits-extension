@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { findEndpoint } from "../../capture/interceptor";
-import { claudeCompletionEndpoint } from "./capture";
+import { claudeCompletionEndpoint } from "./completion";
 import type { CapturedRequest, ParseOutcome, StreamEnd } from "../../capture/types";
 
 const matches = (request: CapturedRequest) =>

@@ -69,6 +69,17 @@ keys from the message root (`4.0.1.0` for the reply text) as JSON values by thei
 path covering everything below it, numbers kept, and each chunk's length recomputed.
 `test/committed-fixtures.test.ts` searches these messages by the strings they hold, unescaped.
 
+Claude streams a Connect server stream (`.connect`, committed as raw bytes): envelopes of a flag
+byte, a big-endian length and a protobuf message, gzipped under flag `0x01`, the JSON trailer
+under `0x02`. Its interceptor record holds it in base64 (`encoding: "base64"`): paste that in
+`claude/<case>.connect`, and `pnpm fixtures:anonymise` writes the bytes back. Each message is
+decoded, its fields classified by their path of field numbers (`1.1.3.1` for a message id) as
+JSON values by their key, numbers kept, then encoded back, its envelope compressed again when it
+was, and the trailer kept. A length-delimited field is read as a sub-message when its bytes are
+one, else as a string. Parsers and tests read it as a binary string, one
+character per byte. A case whose stream itself says the reply was stopped (`stopInStream`) is
+partial however the stream ended.
+
 ## DOM snapshots
 
 `<provider>/<case>.html` is the outerHTML of the element holding a conversation's replies, enough

@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { readStream } from "../scripts/fixtures/connect";
 import { describeAdapterContract, parseText } from "../src/capture/adapter-contract";
 import type { CapturedRequest, ParseOutcome, ReplyEndpoint } from "../src/capture/types";
 import { CAPTURED_PROVIDERS } from "../src/providers/registry";
@@ -33,7 +33,7 @@ describe.each(PROVIDERS)("%s recorded cases", (provider) => {
         if (matched?.provider !== provider) {
             throw new Error(`${fixture.file}: no ${provider} endpoint for ${url}`);
         }
-        const text = readFileSync(join(FIXTURE_DIR, provider, fixture.file), "utf8");
+        const text = readStream(join(FIXTURE_DIR, provider, fixture.file));
         return { fixture, endpoint: matched.endpoint, request, text };
     });
 
@@ -44,6 +44,7 @@ describe.each(PROVIDERS)("%s recorded cases", (provider) => {
             endpoint,
             cases[0]!.request,
             Object.fromEntries(cases.map((r) => [r.fixture.file, r.text])),
+            new Set(cases.filter((r) => r.fixture.stopInStream).map((r) => r.fixture.file)),
         );
     }
 
@@ -65,7 +66,7 @@ describe.each(PROVIDERS)("%s recorded cases", (provider) => {
             });
         }
 
-        if (fixture.outcome === "partial") {
+        if (fixture.outcome === "partial" && !fixture.stopInStream) {
             it("is skipped when cut by a network error or a closed stream instead", () => {
                 for (const end of ["done", "failed"] as const) {
                     expect(parseText(endpoint, request, text, Infinity, end)).toMatchObject({

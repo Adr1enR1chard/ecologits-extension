@@ -1,6 +1,6 @@
 /**
  * `pnpm fixtures:anonymise <provider> <stream> [page.html]`: anonymises, in place, a stream copied
- * from the DevTools console with the rules of `test/fixtures/<provider>/fixtures.ts` and, when
+ * from the DevTools console (a binary stream in base64, written back as bytes) with the rules of `test/fixtures/<provider>/fixtures.ts` and, when
  * given, the page's body HTML saved with it. The page is cut down to the element holding the
  * replies, as `src/providers/<provider>/page.ts` finds them, and sanitised with the stream's ids,
  * so that its last reply keeps the stream's message id. See `test/fixtures/README.md`.
@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { ProviderPage } from "../../src/providers/types";
 import type { ProviderFixtures } from "../../test/fixtures/provider-fixtures";
 import { anonymiseStream } from "./anonymise";
+import { readStream, streamEncoding } from "./connect";
 import { findReplies } from "./page-replies";
 import { ZeroedIds } from "./personal-data";
 import { sanitiseSnapshot } from "./snapshot";
@@ -34,7 +35,8 @@ const { rules } = (
 
 // The stream first, so that its ids come first, as in the existing fixtures.
 const ids = new ZeroedIds();
-writeFileSync(streamFile, anonymiseStream(rules, readFileSync(streamFile, "utf8"), ids));
+const anonymised = anonymiseStream(rules, readStream(streamFile), ids);
+writeFileSync(streamFile, anonymised, streamEncoding(anonymised));
 console.log(`anonymised ${streamFile}`);
 
 if (pageFile !== undefined) {
